@@ -1,0 +1,13 @@
+# Godot import cache
+.godot/
+
+# Python
+__pycache__/
+*.pyc
+
+# Secrets & local config (templates are committed; real values are not)
+.supervisor-token
+supervisor/supervisor.json
+
+# Logs
+*.log

@@ -1,0 +1,18 @@
+; Engine configuration file — minimal example project for godot-agent-kit.
+; Run it:  godot --path .          (bridge listens on http://127.0.0.1:18799)
+; Smoke:   godot --headless --path . --quit-after 30
+config_version=5
+
+[application]
+
+config/name="Agent Kit Example"
+run/main_scene="res://example.tscn"
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

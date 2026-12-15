@@ -1,0 +1,11 @@
+{
+  "name": "godot-example",
+  "command": ["/path/to/godot-4.x", "--path", "/path/to/your/godot/project"],
+  "cwd": "/path/to/your/godot/project",
+  "port": 18766,
+  "log_file": "~/.hermes/godot-example.log",
+  "health_port": 18765,
+  "env_set": { "DISPLAY": ":0" },
+  "env_unset": ["WAYLAND_DISPLAY", "XDG_SESSION_TYPE"],
+  "kill_grace_s": 3
+}

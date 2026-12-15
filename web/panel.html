@@ -1,0 +1,233 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Godot agent panel</title>
+<!-- godot-agent-kit web panel: point API at your game's bridge. Process buttons
+     route through the Hermes agent chat when this page runs in a Hermes
+     ::preview widget; elsewhere they display the command to run — use the
+     Hermes plugin pane or curl for supervisor-direct process control. -->
+<style>
+  .gp { display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .hdr { display: flex; align-items: center; gap: 8px; }
+  h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .muted { color: var(--muted-foreground); font-size: 12px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted-foreground); flex: 0 0 auto; }
+  .dot.on { background: #35d07f; box-shadow: 0 0 6px #35d07f88; }
+  .dot.dev { background: #ffd75e; box-shadow: 0 0 6px #ffd75e88; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .stats { display: flex; gap: 14px; flex-wrap: wrap; font-variant-numeric: tabular-nums; font-size: 13px; }
+  .stat b { font-weight: 600; }
+  button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card); color: var(--foreground); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:active { transform: translateY(1px); }
+  button.primary { border-color: var(--accent); }
+  .pad { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pad button { min-width: 46px; touch-action: none; font-weight: 600; }
+  .pad button.held { border-color: var(--accent); }
+  #log { max-height: 150px; overflow-y: auto; font: 11px/1.5 ui-monospace, monospace;
+    border-top: 1px solid var(--border); margin-top: 8px; padding-top: 6px; }
+  #log .ln { white-space: pre-wrap; word-break: break-word; }
+  #log .k-dev_mode { color: #ffd75e; }
+  #log .k-boot { color: #35d07f; }
+  #log .k-keys { color: var(--muted-foreground); }
+  #ask { display: flex; gap: 8px; }
+  #ask input { flex: 1; font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: transparent; color: var(--foreground); }
+  #note { font-size: 12px; color: var(--muted-foreground); }
+  .sect { font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted-foreground); margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="gp">
+  <div class="card">
+    <div class="hdr">
+      <span class="dot" id="dot"></span>
+      <h1>Godot — control panel</h1>
+      <span class="muted" id="conn">checking…</span>
+      <span class="muted" id="diag" style="margin-left:auto"></span>
+    </div>
+    <div class="stats" style="margin-top:8px">
+      <span class="stat">fps <b id="fps">–</b></span>
+      <span class="stat">uptime <b id="up">–</b></span>
+      <span class="stat">objects <b id="objs">–</b></span>
+      <span class="stat" id="devstat" style="display:none;color:#ffd75e">⚙ DEV MODE</span>
+    </div>
+    <div class="muted" id="sel" style="margin-top:4px"></div>
+  </div>
+
+  <div class="card">
+    <div class="sect">Game process <span class="muted">(Hermes executes these)</span></div>
+    <div class="row">
+      <button id="bstart" class="primary">▶ Start</button>
+      <button id="bstop">■ Stop</button>
+      <button id="brestart">⟳ Restart</button>
+      <button id="blog">📜 Process logs</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sect">Developer mode</div>
+    <div class="row">
+      <button id="bdev">⚙ Toggle dev mode</button>
+      <span class="muted">direct via the game API when reachable</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sect">Remote movement <span class="muted" id="movedirect"></span></div>
+    <div class="pad">
+      <button data-key="w">W</button><button data-key="a">A</button><button data-key="s">S</button><button data-key="d">D</button>
+      <button data-key="space">JUMP</button><button data-key="shift">RUN</button>
+      <button data-look="-150,0" title="turn left">⟲</button><button data-look="150,0" title="turn right">⟳</button>
+      <button data-look="0,-100" title="look up">⤒</button><button data-look="0,100" title="look down">⤓</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sect">Tell the agent</div>
+    <div id="ask">
+      <input id="askin" type="text" placeholder="e.g. add a purple tower where I'm pointing — Enter to send">
+      <button id="asksend" class="primary">Send</button>
+    </div>
+    <div id="note" style="margin-top:6px"></div>
+  </div>
+
+  <div class="card">
+    <div class="sect">Game event log <span class="muted">(live from /logs)</span></div>
+    <div id="log"></div>
+  </div>
+</div>
+<script>
+const API = "http://127.0.0.1:18765"; // your game's bridge (agent_api.gd @export port)
+// AGENT_NOTE_START — Hermes rewrites these two constants:
+const AGENT_NOTE = "panel ready";
+const AGENT_NOTE_T = "";
+// AGENT_NOTE_END
+const $ = id => document.getElementById(id);
+function setNote(t) { $("note").textContent = t; }
+setNote(AGENT_NOTE_T ? AGENT_NOTE + "  (" + AGENT_NOTE_T + ")" : AGENT_NOTE);
+
+let direct = null; // null = untested, true/false after first poll
+
+function hermesAvailable() { return !!(window.hermes && window.hermes.send); }
+function agentSend(prompt) {
+  if (hermesAvailable()) { window.hermes.send(prompt); setNote("sent to Hermes: " + prompt); }
+  else { setNote("Hermes bridge unavailable in this view — open the panel from chat, or run manually: " + prompt); }
+}
+
+$("bstart").onclick = () => agentSend("panel: start the game");
+$("bstop").onclick = () => agentSend("panel: stop the game");
+$("brestart").onclick = () => agentSend("panel: restart the game");
+$("blog").onclick = () => agentSend("panel: show the game's process logs");
+
+function apiPost(path, obj) {
+  return fetch(API + path, {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(obj)}).then(r => r.json());
+}
+
+$("bdev").onclick = () => {
+  if (direct) apiPost("/input", {toggle_dev: true}).catch(() => {});
+  else agentSend("panel: toggle dev mode");
+};
+
+// --- movement pad (direct /input) ---
+const keys = {w: 0, a: 0, s: 0, d: 0, space: 0, shift: 0};
+let keysDirty = false;
+function sendKeys() {
+  if (direct) apiPost("/input", {keys: {w: !!keys.w, a: !!keys.a, s: !!keys.s,
+    d: !!keys.d, space: !!keys.space, shift: !!keys.shift}}).catch(() => {});
+}
+document.querySelectorAll("[data-key]").forEach(btn => {
+  const k = btn.dataset.key;
+  const down = e => {
+    e.preventDefault(); btn.setPointerCapture(e.pointerId);
+    btn.classList.add("held"); keys[k] = 1; keysDirty = true;
+  };
+  const up = () => { btn.classList.remove("held"); if (keys[k]) { keys[k] = 0; keysDirty = true; } };
+  btn.addEventListener("pointerdown", down);
+  btn.addEventListener("pointerup", up);
+  btn.addEventListener("pointercancel", up);
+  btn.addEventListener("lostpointercapture", up);
+});
+setInterval(() => { if (keysDirty) { keysDirty = false; sendKeys(); } }, 50);
+document.querySelectorAll("[data-look]").forEach(btn => {
+  btn.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    if (!direct) return;
+    const p = btn.dataset.look.split(",");
+    apiPost("/input", {look_dx: Number(p[0]), look_dy: Number(p[1])}).catch(() => {});
+  });
+});
+
+// --- tell the agent ---
+function sendAsk() {
+  const v = $("askin").value.trim();
+  if (!v) return;
+  $("askin").value = "";
+  agentSend("panel: " + v);
+}
+$("asksend").onclick = sendAsk;
+$("askin").addEventListener("keydown", e => { if (e.key === "Enter") sendAsk(); });
+
+// --- state polling ---
+function fmtUp(s) { s = Math.floor(s); return s >= 60 ? Math.floor(s / 60) + "m" + (s % 60) + "s" : s + "s"; }
+async function pollState() {
+  try {
+    const r = await fetch(API + "/state", {cache: "no-store"});
+    const s = await r.json();
+    direct = true;
+    $("dot").className = "dot" + (s.dev_mode ? " dev" : " on");
+    $("conn").textContent = s.dev_mode ? "live · dev mode" : "live";
+    $("fps").textContent = Math.round(s.fps || 0);
+    $("up").textContent = fmtUp(s.uptime_s || 0);
+    $("objs").textContent = (s.objects || []).length;
+    $("devstat").style.display = s.dev_mode ? "inline" : "none";
+    const p = s.selection && s.selection.path;
+    $("sel").textContent = p ? "▸ pointing at: " + p + (s.selection.color ? "  " + s.selection.color : "")
+                             : "▸ pointing at: —";
+    $("movedirect").textContent = "";
+  } catch (e) {
+    direct = false;
+    $("dot").className = "dot";
+    $("conn").textContent = "offline — game not running";
+    $("fps").textContent = $("up").textContent = $("objs").textContent = "–";
+    $("sel").textContent = "";
+    $("movedirect").textContent = "(unavailable — game offline)";
+  }
+}
+setInterval(pollState, 1500); pollState();
+
+// --- event log polling ---
+async function pollLog() {
+  try {
+    const r = await fetch(API + "/logs?n=60", {cache: "no-store"});
+    const d = await r.json();
+    const el = $("log");
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+    let html = "";
+    for (const ev of (d.events || [])) {
+      const det = ev.detail && Object.keys(ev.detail).length
+        ? "  " + JSON.stringify(ev.detail) : "";
+      html += '<div class="ln k-' + ev.kind + '">' +
+        (ev.up_s != null ? ev.up_s.toFixed(1) + "s" : "") + "  " + ev.kind + det + "</div>";
+    }
+    el.innerHTML = html;
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  } catch (e) { /* offline */ }
+}
+setInterval(pollLog, 2500); pollLog();
+
+// --- channel diagnostics ---
+setInterval(() => {
+  $("diag").textContent = "api:" + (direct === null ? "…" : direct ? "✓" : "✗") +
+    " · hermes:" + (hermesAvailable() ? "✓" : "✗");
+}, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://agent_api.gd" id="s_api"]
+
+[sub_resource type="Environment" id="Env"]
+background_mode = 1
+background_color = Color(0.42, 0.52, 0.66, 1)
+
+[sub_resource type="BoxMesh" id="MeshGround"]
+size = Vector3(20, 0.2, 20)
+
+[sub_resource type="BoxShape3D" id="ShapeGround"]
+size = Vector3(20, 0.2, 20)
+
+[sub_resource type="BoxMesh" id="MeshCube"]
+size = Vector3(1, 1, 1)
+
+[sub_resource type="BoxShape3D" id="ShapeCube"]
+size = Vector3(1, 1, 1)
+
+[node name="Example" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 4)
+
+[node name="Ground" type="StaticBody3D" parent="."]
+
+[node name="Mesh" type="MeshInstance3D" parent="Ground"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+mesh = SubResource("MeshGround")
+
+[node name="Collision" type="CollisionShape3D" parent="Ground"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+shape = SubResource("ShapeGround")
+
+[node name="Props" type="Node3D" parent="."]
+
+[node name="SampleCube" type="StaticBody3D" parent="Props"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Props/SampleCube"]
+mesh = SubResource("MeshCube")
+
+[node name="Collision" type="CollisionShape3D" parent="Props/SampleCube"]
+shape = SubResource("ShapeCube")
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 4)
+
+[node name="AgentAPI" type="Node" parent="."]
+script = ExtResource("s_api")
+port = 18799
