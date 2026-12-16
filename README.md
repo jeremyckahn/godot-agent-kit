@@ -44,6 +44,12 @@ flowchart LR
   `127.0.0.1:18765`. Built on `TCPServer` because Godot 4.8 removed
   `HTTPServer`. Config-driven via `@export` (port, player path, spawn
   container, deletion guards).
+- **`godot/point_prompt/`** — the drop-in *point-and-prompt* experience for any
+  project, with or without a player: aim raycast (screen-center FPS-style or
+  mouse point-and-click), high-contrast crosshair with targeted state, a
+  dev-mode-only pulsing highlight volume (separate node — never touches object
+  materials, so `/state` colors stay true), and a 2×-scaled dev HUD. See
+  [docs/new-project.md](docs/new-project.md).
 - **`supervisor/supervisor.py`** — resident daemon that owns the game *process*:
   `POST /start|/stop|/restart`, `GET /status`, `GET /logs?n=` (tails the child's
   stdout) on `127.0.0.1:18766`, token-authenticated. App-agnostic: any command
@@ -77,8 +83,10 @@ attached — it doubles as the integration reference and the test bed.
 
 See [docs/new-project.md](docs/new-project.md) — three steps: copy the bridge
 script, attach a `Node` under your scene root, tune the `@export` settings.
-Optional: supervisor config for process control, Hermes pane / web panel for a
-control surface.
+For the full point-and-prompt experience (aim + crosshair + highlight + HUD)
+without writing any player code, copy `godot/point_prompt/` and point
+`player_path` at it. Optional: supervisor config for process control, Hermes
+pane / web panel for a control surface.
 
 ## Security model
 
@@ -94,7 +102,9 @@ control surface.
 ## Layout
 
 ```
-godot/            agent_api.gd (the bridge) + minimal example project
+godot/            agent_api.gd (the bridge), point_prompt/ (point-and-prompt
+                  experience), auto_shot.gd (visual-test scaffolding),
+                  + minimal example project wiring it all
 supervisor/       supervisor.py (config-driven process daemon) + example config
 hermes-plugin/    plugin.js — Hermes desktop pane (install per docs/new-project.md)
 web/              panel.html — browser control surface (chat-bridge variant)

@@ -58,6 +58,47 @@ var remote = api.remote_keys if api else {}
 A worked reference implementation lives in the example project
 (`godot/example.tscn` + the kit's original game project).
 
+### Point-and-prompt experience (optional — works without a player)
+
+`godot/point_prompt/` is a drop-in "aim at an object, describe the change"
+experience for **any** Godot project, FPS or point-and-click:
+
+1. Copy the `point_prompt/` folder anywhere under your project's `res://`.
+2. Add a **`Node3D`** named `PointPrompt` as a direct child of the scene root
+   (the highlight volume is parented there) with
+   `point_prompt/point_prompt.gd` attached.
+3. Point the bridge's `player_path` export at it (`../PointPrompt`) — it
+   exposes the same duck-typed contract a player would (`.selected`,
+   `.dev_mode`, `toggle_dev()`, `selection_info()`), so the bridge itself
+   needs no changes.
+
+What you get:
+
+- **Selection raycast** every physics frame — `CENTER` mode (screen-center ray
+  from the camera; FPS-style) or `MOUSE` mode (ray through the mouse position;
+  point-and-click style). The camera is auto-detected or set via `camera_path`.
+- **Crosshair** (`CENTER` mode): high-contrast reticle that turns dev-yellow
+  when something is targeted (`show_crosshair` to disable).
+- **Pulsing highlight volume** around the pointed-at object — **dev mode only**
+  (F1 or `POST /input {"toggle_dev":true}`), per the usual dev-mode-gating
+  rule. It's a separate node, so object materials — and therefore `/state`
+  colors — are never touched.
+- **Dev HUD** (2×-scaled via `UI_SCALE`, vector-sharp): what you're pointing
+  at + the last agent action (`build_dev_ui`, `dev_ui_title`, `dev_ui_hint`).
+
+Other exports: `highlight_color` / `highlight_alpha`, `reach`,
+`collision_mask`, `path_trim_prefix` (tidies `selection_info` paths),
+`api_path`. Movement stays with your own controller — PointPrompt only handles
+aiming/selection/HUD. Projects with their own player can keep the player as
+`player_path` and add PointPrompt alongside it, or implement the contract
+above directly on the player and skip the folder.
+
+The example project wires PointPrompt in `CENTER` mode (`godot/example.tscn`).
+`godot/auto_shot.gd` (also in the example) adds visual-test scaffolding:
+`-- --auto-shot [--auto-dev] [--shot-delay=N] [--shot-aim=Path/Under/Root]`
+grabs one viewport screenshot (`$SHOT_OUT_DIR`, else the user data dir) and
+quits — it finds whatever node exposes the player contract.
+
 ## 2. Process control (optional)
 
 ```sh
@@ -98,7 +139,9 @@ without Hermes; process buttons there route through the agent chat.
   `AgentAPI: listen failed` (port busy → change `port`); the bridge binds
   127.0.0.1 only (no LAN access by design).
 - **`/state` has no `player`:** `player_path` wrong, or the node lacks
-  `selection_info()` (the contract above).
+  `selection_info()` (the contract above). Note: if a node's *script* fails to
+  parse, Godot skips instantiating the node entirely — check the game's stdout
+  for `Failed to load script`.
 - **Godot window appears on the wrong desktop:** you launched Godot directly
   with a dead `DISPLAY` and an inherited `WAYLAND_DISPLAY` — Godot falls back to
   the live Wayland session. Launch through the supervisor (it unsets those vars)

@@ -1,6 +1,8 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=10 format=3]
 
 [ext_resource type="Script" path="res://agent_api.gd" id="s_api"]
+[ext_resource type="Script" path="res://point_prompt/point_prompt.gd" id="s_pp"]
+[ext_resource type="Script" path="res://auto_shot.gd" id="s_shot"]
 
 [sub_resource type="Environment" id="Env"]
 background_mode = 1
@@ -48,8 +50,15 @@ mesh = SubResource("MeshCube")
 shape = SubResource("ShapeCube")
 
 [node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 4)
 
 [node name="AgentAPI" type="Node" parent="."]
 script = ExtResource("s_api")
 port = 18799
+player_path = NodePath("../PointPrompt")
+
+[node name="PointPrompt" type="Node3D" parent="."]
+script = ExtResource("s_pp")
+
+[node name="DebugShot" type="Node" parent="."]
+script = ExtResource("s_shot")
