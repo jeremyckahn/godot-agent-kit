@@ -12,20 +12,31 @@ tooling. Nothing here is tied to any particular game.
 
 Three components, all localhost-only:
 
-```
-┌────────────────────────── your machine ──────────────────────────┐
-│                                                                  │
-│  control surface            process control       the game       │
-│  ┌──────────────────┐      ┌────────────────┐    ┌────────────┐  │
-│  │ Hermes pane      │      │ supervisor.py  │    │ Godot      │  │
-│  │ (desktop plugin) │─────▶│ :18766         │───▶│ process    │  │
-│  │ or web/panel.html│      │ start/stop/    │    │            │  │
-│  │ or plain curl    │      │ restart/logs   │    │            │  │
-│  └────────┬─────────┘      └────────────────┘    │ agent_api  │  │
-│           │            launches/owns ────────────▶│ .gd  bridge│  │
-│           │                 :18765 ──────────────────────────▶│  │
-│           └──── state / command / input / logs ──────────────▶│  │
-└──────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph machine["your machine — all localhost"]
+        subgraph surfaces["control surfaces"]
+            pane["Hermes pane<br/>(desktop plugin)"]
+            web["web/panel.html<br/>(browser fallback)"]
+            curl["plain curl<br/>(any HTTP client)"]
+        end
+
+        sup["supervisor.py<br/>:18766 · token-gated<br/>start / stop / restart<br/>status / stdout logs"]
+
+        subgraph game["the game"]
+            subgraph proc["Godot process"]
+                bridge["agent_api.gd bridge<br/>:18765<br/>state / command / input / logs"]
+            end
+        end
+    end
+
+    pane -->|direct| sup
+    web -.->|via agent chat| sup
+    curl -->|direct| sup
+    pane -->|poll + input| bridge
+    web -->|readouts| bridge
+    curl -->|direct| bridge
+    sup ==>|launches / owns| proc
 ```
 
 - **`godot/agent_api.gd`** — in-game HTTP bridge (a `Node` you attach to any
