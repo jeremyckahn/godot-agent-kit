@@ -18,7 +18,10 @@ var _sel_label: Label
 var _cmd_label: Label
 
 func _ready() -> void:
-	visible = false
+	# NOTE: initial visibility is owned by the creator (PointPrompt sets
+	# .visible at construction) — _ready must NOT clobber it, because the
+	# creator parents this layer to the root Window deferred, so _ready
+	# fires after the creator (and any early toggle_dev) has run.
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.07, 0.08, 0.1, 0.88)
 	sb.corner_radius_top_left = px(10)

@@ -24,6 +24,18 @@
    curl -s -X POST http://127.0.0.1:18765/command -d '{"action":"list"}'
    ```
 
+5. (Optional) **Project persistence** is on by default: every successful
+   mutation rewrites `application/run/main_scene` in place
+   (`PackedScene.pack` + `ResourceSaver.save`), so agent changes are real
+   project edits — open the scene in the editor and they're there. Undo via
+   your VCS. Two rules if you add runtime-only visuals (HUD, crosshair,
+   highlight volumes): parent them under `get_tree().root`, never the scene,
+   or they leak into saved files; and use `add_child.call_deferred` when
+   doing so from `_ready` (the root is busy during scene setup). The
+   `point_prompt/` component already follows both. Set `persist_enabled =
+   false` to opt out; exported builds (read-only `res://`) log save failures
+   instead of crashing. Check status anytime: `curl -s :18765/persist`.
+
 ### Player contract (optional but recommended)
 
 The bridge degrades gracefully without these, but you get selection reporting,

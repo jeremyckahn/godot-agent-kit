@@ -55,18 +55,23 @@ func _ready() -> void:
 	if build_dev_ui:
 		var dir: String = get_script().resource_path.get_base_dir()
 		_dev_ui = load(dir.path_join("dev_ui.gd")).new()
+		_dev_ui.visible = false  # creator owns initial visibility (see dev_ui.gd)
 		_dev_ui.provider = self
 		_dev_ui.api = _api
 		_dev_ui.title_text = dev_ui_title
 		_dev_ui.hint_text = dev_ui_hint
-		add_child(_dev_ui)
+		# root Window, NOT the scene: runtime visuals must never leak into
+		# the project file when the bridge persists the scene. Deferred:
+		# root is busy setting up children during scene setup.
+		get_tree().root.add_child.call_deferred(_dev_ui)
 	if show_crosshair and aim_mode == AimMode.CENTER:
 		var dir2: String = get_script().resource_path.get_base_dir()
 		var layer := CanvasLayer.new()
 		layer.layer = 10  # above the HUD and everything else
 		_crosshair = load(dir2.path_join("crosshair.gd")).new()
 		layer.add_child(_crosshair)
-		add_child(layer)
+		# root Window — never persisted; deferred (root busy during setup)
+		get_tree().root.add_child.call_deferred(layer)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -167,9 +172,8 @@ func _refresh_selection_visual() -> void:
 				highlight_color.b, highlight_alpha)
 		_hl_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_hl_vol.material_override = _hl_mat
-		var parent := get_parent()
-		if parent != null:
-			parent.add_child(_hl_vol)
+		# root Window, NOT the scene: never persisted with the project file
+		get_tree().root.add_child(_hl_vol)
 	_hl_vol.global_position = aabb.get_center()
 	_hl_vol.scale = aabb.size
 

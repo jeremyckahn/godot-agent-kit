@@ -64,9 +64,43 @@ if it implements `apply_look(dx, dy)` / `toggle_dev()`. `toggle_dev` is a
 
 #### `GET /logs?n=60`
 
-In-game event ring buffer (200 entries): `boot`, `command`, `dev_mode`, `keys`
-events with `up_s` (seconds since bridge start) timestamps. Add your own with
-`log_event(kind, detail)` — e.g. from save/load, level changes, errors.
+In-game event ring buffer (200 entries): `boot`, `command`, `dev_mode`, `keys`,
+`persist_save` events with `up_s` (seconds since bridge start) timestamps. Add
+your own with `log_event(kind, detail)` — e.g. from save/load, level changes,
+errors.
+
+#### `GET /persist`
+
+```json
+{"ok": true, "enabled": true,
+ "scene_file": "/abs/path/to/project/scenes/main.tscn",
+ "saves": 19, "last_error": "",
+ "note": "successful mutations rewrite the project scene file in place"}
+```
+
+**Project persistence:** every successful mutation command
+(`add`/`delete`/`move`/`rotate`/`scale`/`color`) rewrites the project's main
+scene file in place, so agent changes are *real project edits* — open the
+scene in the Godot editor and they're there. Mechanism: assign `owner` to all
+descendants (`PackedScene.pack()` skips owner-less nodes — the editor does the
+same when saving; runtime `add_child` leaves owner null), then
+`PackedScene.pack(current_scene)` + `ResourceSaver.save()` to
+`application/run/main_scene`. Caveats:
+
+- **Undo = your VCS** (or the editor). Saves overwrite the scene file; there
+  is no built-in history.
+- Runtime-only visuals (crosshair, HUD, highlight volumes) must be parented
+  under the **root Window** (`get_tree().root`), never under the scene, or
+  they leak into saved files. When adding them from `_ready`, use
+  `add_child.call_deferred` — the root is "busy setting up children" during
+  scene setup and a direct `add_child` fails with an error. `point_prompt/`
+  already follows both rules.
+- `res://` must be writable (true when running from source; exported builds
+  are read-only → saves fail into `last_error` with a warning, game keeps
+  running).
+- The scene file is rewritten in Godot's canonical format (sub-resource ids
+  regenerated) — expect whole-file diffs in version control.
+- `persist_enabled = false` opts out.
 
 ### 2. Supervisor (`supervisor/supervisor.py`)
 

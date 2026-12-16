@@ -43,7 +43,10 @@ flowchart LR
   scene). Serves `GET /state`, `POST /command`, `POST /input`, `GET /logs` on
   `127.0.0.1:18765`. Built on `TCPServer` because Godot 4.8 removed
   `HTTPServer`. Config-driven via `@export` (port, player path, spawn
-  container, deletion guards).
+  container, deletion guards). **Project persistence:** successful mutations
+  rewrite the project's scene file in place (`PackedScene.pack` +
+  `ResourceSaver.save`), so agent changes are real project edits that survive
+  restarts — undo via your VCS. `GET /persist` reports status.
 - **`godot/point_prompt/`** — the drop-in *point-and-prompt* experience for any
   project, with or without a player: aim raycast (screen-center FPS-style or
   mouse point-and-click), high-contrast crosshair with targeted state, a

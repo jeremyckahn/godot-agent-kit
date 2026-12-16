@@ -29,6 +29,15 @@ extends Node
 ##   {"action":"color","path":"…","color":"#rrggbb"}
 ##   {"action":"list"}
 ##
+## Persistence: every successful mutation command rewrites the project's main
+## scene file in place (PackedScene.pack + ResourceSaver.save), so agent
+## changes are real project edits — open the scene in the editor and they're
+## there. Undo = your VCS (or the editor). Runtime-only visuals (crosshair,
+## HUD, highlight volumes) must be parented under the root Window, never the
+## scene, so they never leak into saved files. persist_enabled=false opts
+## out. res:// must be writable (true when running from source; exported
+## builds are read-only and saves will fail with a warning).
+##
 ## Godot 4.8 note: HTTPServer was removed in 4.8; this file implements a tiny
 ## HTTP/1.1 responder on TCPServer instead (main-thread, non-blocking).
 
@@ -38,6 +47,7 @@ extends Node
 @export var auto_create_container: bool = true
 @export var deletable_prefixes: PackedStringArray = PackedStringArray(["Props/", "Created/"])
 @export var state_object_roots: PackedStringArray = PackedStringArray(["Props", "Created"])
+@export var persist_enabled: bool = true
 
 var dev_mode := false
 var last_result := {"ok": true, "note": "agent api ready"}
@@ -47,6 +57,8 @@ var _event_log: Array = []  # ring buffer, newest last (served by GET /logs)
 var _log_seq := 0
 var _boot_ms := 0
 var _base := ""  # scene-root path (the bridge node's parent)
+var _persist_saves := 0
+var _persist_last_error := ""
 
 var _server := TCPServer.new()
 var _clients: Array = []  # each: {"sock": StreamPeerTCP, "buf": String}
@@ -135,13 +147,15 @@ func _handle(method: String, path: String, query: String, body: String) -> Dicti
 			return _json(_state())
 		["GET", "/"]:
 			return _json({"ok": true, "service": "godot-agent-kit bridge",
-				"endpoints": ["/state", "/command", "/input", "/logs"]})
+				"endpoints": ["/state", "/command", "/input", "/logs", "/persist"]})
 		["POST", "/command"]:
 			var cmd = JSON.parse_string(body)
 			if typeof(cmd) != TYPE_DICTIONARY:
 				return _json({"ok": false, "error": "body must be a JSON object"})
 			var res := _execute(cmd)
 			last_result = res
+			if res.get("ok", false):
+				_persist_save()
 			log_event("command", {"action": String(cmd.get("action", "?")),
 				"path": String(cmd.get("path", cmd.get("name", cmd.get("kind", "")))),
 				"ok": res.get("ok", false), "error": String(res.get("error", ""))})
@@ -158,6 +172,12 @@ func _handle(method: String, path: String, query: String, body: String) -> Dicti
 					n = int(part.substr(2))
 			var tail := _event_log.slice(maxi(0, _event_log.size() - n))
 			return _json({"ok": true, "events": tail, "now": Time.get_ticks_msec()})
+		["GET", "/persist"]:
+			var main_scene := String(ProjectSettings.get_setting("application/run/main_scene", ""))
+			return _json({"ok": true, "enabled": persist_enabled,
+					"scene_file": ProjectSettings.globalize_path(main_scene),
+					"saves": _persist_saves, "last_error": _persist_last_error,
+					"note": "successful mutations rewrite the project scene file in place"})
 		_:
 			return _json({"ok": false, "error": "no such endpoint: %s %s" % [method, path]})
 
@@ -196,6 +216,45 @@ func _execute(cmd: Dictionary) -> Dictionary:
 			return {"ok": true, "objects": _object_list()}
 		_:
 			return {"ok": false, "error": "unknown action '%s' (try: add, delete, move, rotate, scale, color, list)" % action}
+
+## --- Project persistence -------------------------------------------------
+## Rewrite the running scene back to its .tscn on disk after every successful
+## mutation. pack() only serializes nodes with `owner` set (the editor does
+## this when saving; runtime add_child leaves owner null), so assign owners
+## first. Runtime-only visuals live under the root Window, outside the scene
+## subtree, and are therefore never packed.
+
+func _persist_save() -> void:
+	if not persist_enabled:
+		return
+	var root := get_tree().current_scene
+	if root == null:
+		_persist_last_error = "no current scene"
+		return
+	var path := String(ProjectSettings.get_setting("application/run/main_scene", ""))
+	if path.is_empty():
+		_persist_last_error = "application/run/main_scene not set"
+		return
+	_set_owners(root, root)
+	var ps := PackedScene.new()
+	var err := ps.pack(root)
+	if err != OK:
+		_persist_last_error = "pack failed: %d" % err
+		push_warning("AgentAPI: persist pack failed (%d)" % err)
+		return
+	err = ResourceSaver.save(ps, path)
+	if err != OK:
+		_persist_last_error = "save failed: %d (res:// read-only? exported build?)" % err
+		push_warning("AgentAPI: persist save failed (%d)" % err)
+		return
+	_persist_saves += 1
+	_persist_last_error = ""
+	log_event("persist_save", {"path": path, "n": _persist_saves})
+
+func _set_owners(node: Node, owner_node: Node) -> void:
+	for c in node.get_children():
+		c.owner = owner_node
+		_set_owners(c, owner_node)
 
 func _container() -> Node:
 	var c := get_node_or_null(NodePath("../" + spawn_container))
