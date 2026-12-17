@@ -237,8 +237,10 @@ function Panel() {
         ]
       }),
 
-      // --- setup (bridge unreachable) ---
-      offline ? jsxs('div', {
+      // --- setup (bridge unreachable AND no supervisor: the project itself
+      // isn't wired up. If the supervisor is up, the game is just stopped —
+      // the process card below handles that, no setup needed.) ---
+      (offline && !supUp) ? jsxs('div', {
         className: 'card',
         children: [
           jsx('div', { className: 'sect', children: '⚠ No bridge at ' + API }),
