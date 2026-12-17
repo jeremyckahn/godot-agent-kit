@@ -4,7 +4,12 @@
 
 ### 1. In-game bridge (`godot/agent_api.gd`)
 
-A single `Node` script attached under your scene root. Implements a tiny
+A single `Node` script — attached under your scene root, or (recommended)
+registered as a Godot **autoload** for zero scene edits. An autoloaded
+bridge resolves the scene root lazily (autoloads `_ready` before the main
+scene exists) and discovers a `PointPrompt` via the `point_prompt` group —
+and PointPrompt finds it via `godot_agent_api` — so autoload setups need no
+path wiring at all. Implements a tiny
 HTTP/1.1 responder over `TCPServer` (Godot 4.8 removed `HTTPServer`), polled
 from `_process` — main-thread, non-blocking, one request/response per client,
 `Connection: close`. Binds `127.0.0.1:<port>` (default 18765).

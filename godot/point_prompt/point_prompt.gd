@@ -3,13 +3,18 @@ extends Node3D
 ## and an agent HUD — a drop-in experience for ANY Godot project.
 ##
 ## Setup (see docs/new-project.md):
-##   1. Copy this folder into your project (anywhere under res://).
-##   2. Add a Node3D named PointPrompt with this script to your scene, as a
-##      direct child of the scene root (the highlight volume is parented
-##      there in world space).
-##   3. Point your AgentAPI bridge's `player_path` export at it — PointPrompt
-##      exposes the same duck-typed contract the bridge expects from a player
-##      (.selected, .dev_mode, .toggle_dev(), .selection_info()).
+##   A. Autoload (zero scene edits): project.godot -> [autoload]
+##        PointPrompt="*res://addons/godot_agent_kit/point_prompt/point_prompt.gd"
+##      The bridge finds PointPrompt via the "point_prompt" group (and
+##      PointPrompt finds the bridge via "godot_agent_api"), so no paths
+##      need wiring. Exports stay at defaults — instantiate PointPrompt in
+##      your scene instead if you want to customize them.
+##   B. In-scene: copy this folder into your project, add a Node3D named
+##      PointPrompt with this script as a direct child of the scene root,
+##      and point the bridge's `player_path` export at it.
+##
+## PointPrompt exposes the duck-typed contract the bridge expects from a
+## player (.selected, .dev_mode, .toggle_dev(), .selection_info()).
 ##
 ## Aim modes:
 ##   CENTER — ray through screen center from the camera (FPS-style; draws a
@@ -49,7 +54,12 @@ var _hl_vol: MeshInstance3D
 var _hl_t := 0.0
 
 func _ready() -> void:
+	add_to_group("point_prompt")  # discovery for the bridge (_provider)
 	_api = get_node_or_null(api_path)
+	if _api == null:
+		# autoload placements: the bridge may be an autoload found via group,
+		# or simply not wired up — _process retries until it shows up
+		_api = get_tree().get_first_node_in_group("godot_agent_api")
 	if _api != null and _api.get("dev_mode") != null:
 		_api.dev_mode = dev_mode
 	if build_dev_ui:
@@ -95,6 +105,14 @@ func _physics_process(_delta: float) -> void:
 	_update_aim()
 
 func _process(delta: float) -> void:
+	if _api == null or not is_instance_valid(_api):
+		var api2 = get_tree().get_first_node_in_group("godot_agent_api")
+		if api2 != null:
+			_api = api2
+			if _api.get("dev_mode") != null:
+				_api.dev_mode = dev_mode
+			if _dev_ui != null:
+				_dev_ui.api = _api
 	if _hl_mat == null or _hl_vol == null or not is_instance_valid(_hl_vol):
 		return
 	_hl_t += delta
@@ -118,9 +136,12 @@ func _update_aim() -> void:
 	else:
 		from = cam.global_transform.origin
 		to = from - cam.global_transform.basis.z * reach
+	var world := get_world_3d()
+	if world == null or world.direct_space_state == null:
+		return  # autoload placement: main scene not loaded yet
 	var q := PhysicsRayQueryParameters3D.create(from, to)
 	q.collision_mask = collision_mask
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var hit := world.direct_space_state.intersect_ray(q)
 	_set_selected(null if hit.is_empty() else hit.get("collider"))
 
 func _current_camera() -> Camera3D:

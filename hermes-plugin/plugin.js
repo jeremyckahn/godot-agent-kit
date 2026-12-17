@@ -237,6 +237,32 @@ function Panel() {
         ]
       }),
 
+      // --- setup (bridge unreachable) ---
+      offline ? jsxs('div', {
+        className: 'card',
+        children: [
+          jsx('div', { className: 'sect', children: '⚠ No bridge at ' + API }),
+          jsxs('div', {
+            className: 'row',
+            children: [
+              jsx('button', {
+                onClick: () => {
+                  const ok = send('panel: godot-agent-kit setup — the bridge is not responding at ' + API +
+                    '. Set up the kit for the Godot project in this workspace (ask the user for the project path if you cannot find one): ' +
+                    'copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
+                    'wire it via [autoload] in project.godot (AgentAPI + PointPrompt lines — exact paths in the kit script headers), ' +
+                    'create + start the project supervisor, align this pane\'s constants (ID/API/SUP/SUP_AUTH/PANE_TITLE), ' +
+                    'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
+                  if (ok) setNote('asked Hermes to set the project up — watch the chat')
+                },
+                children: '⚙ Set up with Hermes'
+              }),
+              jsx('span', { className: 'muted', children: supUp ? '' : '· supervisor offline too' })
+            ]
+          })
+        ]
+      }) : null,
+
       // --- game process (agent-mediated) ---
       jsxs('div', {
         className: 'card',

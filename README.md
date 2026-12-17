@@ -40,7 +40,8 @@ flowchart LR
 ```
 
 - **`godot/agent_api.gd`** — in-game HTTP bridge (a `Node` you attach to any
-  scene). Serves `GET /state`, `POST /command`, `POST /input`, `GET /logs` on
+  scene — or register as an **autoload** for zero scene edits; group-based
+  discovery with `point_prompt/`). Serves `GET /state`, `POST /command`, `POST /input`, `GET /logs` on
   `127.0.0.1:18765`. Built on `TCPServer` because Godot 4.8 removed
   `HTTPServer`. Config-driven via `@export` (port, player path, spawn
   container, deletion guards). **Project persistence:** successful mutations

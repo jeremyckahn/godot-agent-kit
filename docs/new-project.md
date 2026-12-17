@@ -1,5 +1,46 @@
 # Wiring the kit into a new Godot project
 
+## Fastest path: autoload (zero scene edits)
+
+1. Copy `godot/agent_api.gd` + `godot/point_prompt/` into your project as
+   `addons/godot_agent_kit/`.
+2. `project.godot` → add:
+
+   ```ini
+   [autoload]
+
+   AgentAPI="*res://addons/godot_agent_kit/agent_api.gd"
+   PointPrompt="*res://addons/godot_agent_kit/point_prompt/point_prompt.gd"
+   ```
+
+3. Run the game. That's it — the bridge binds `:18765`, PointPrompt provides
+   selection / dev mode / HUD / highlight, and the two discover each other
+   via node groups (`godot_agent_api` / `point_prompt`), so there is nothing
+   to wire. Autoloads `_ready` before the main scene exists; the bridge
+   resolves the scene root lazily and everything works once the scene loads.
+   PointPrompt's `@export`s stay at defaults in this mode (autoload entries
+   can't carry property overrides) — for custom ports, aim modes, or colors,
+   use the in-scene placement below.
+
+### One-prompt setup (agent checklist)
+
+When a user says "set up godot-agent-kit for \<project\>" — or clicks the
+pane's **⚙ Set up with Hermes** button (shown when the bridge is offline) —
+do all of this in one go:
+
+1. Find the project (ask if ambiguous; `project.godot` marks it).
+2. Copy the addon in + add the `[autoload]` lines above — or do the in-scene
+   wiring below when the user wants custom exports.
+3. Supervisor: copy `supervisor/` in, write `supervisor.json` (`command` =
+   godot binary + `--path <proj>`, `port`, `health_port` = bridge port,
+   `log_file`, `env_set DISPLAY` / `env_unset WAYLAND_DISPLAY,XDG_SESSION_TYPE`,
+   `token_file`), start it as a persistent background daemon.
+4. Pane: ensure `~/.hermes/desktop-plugins/<id>/plugin.js` exists with
+   matching `ID` / `API` / `SUP` / `SUP_AUTH` (from the supervisor token
+   file) / `PANE_TITLE`; the desktop app hot-reloads on save.
+5. Start the game (supervisor `/start`), verify `GET :<port>/state`
+   responds with the project's objects, and report.
+
 ## 1. The bridge (required)
 
 1. Copy `godot/agent_api.gd` into your project, e.g. `scripts/agent_api.gd`.

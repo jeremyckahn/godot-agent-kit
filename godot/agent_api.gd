@@ -9,11 +9,21 @@ extends Node
 ##   GET  /logs?n=60    in-game event ring buffer (200 entries, uptime-stamped)
 ##   GET  /             help
 ##
-## Setup:
-##   1. Copy this script into your project (e.g. scripts/agent_api.gd).
-##   2. Add a plain `Node` directly under your scene ROOT and attach this script.
-##   3. Tune the @export settings below in the inspector (or before add_child in code).
-##   4. Recommended player contract (all optional; the bridge degrades gracefully):
+## Setup (two placements):
+##   A. Autoload (zero scene edits — recommended):
+##      1. Copy this file (and point_prompt/ if you want the aim experience)
+##         into addons/godot_agent_kit/ in your project.
+##      2. project.godot -> [autoload]:
+##           AgentAPI="*res://addons/godot_agent_kit/agent_api.gd"
+##           PointPrompt="*res://addons/godot_agent_kit/point_prompt/point_prompt.gd"
+##         (PointPrompt optional.) The bridge joins the "godot_agent_api"
+##         group and PointPrompt joins "point_prompt" — each discovers the
+##         other, so no paths need wiring. Autoloads _ready BEFORE the main
+##         scene exists, so the scene root and sibling-relative lookups
+##         resolve lazily; everything works once the scene loads.
+##   B. In-scene: copy the script in, add a plain `Node` directly under your
+##      scene ROOT, attach it, tune @exports.
+##   3. Recommended player contract (all optional; the bridge degrades gracefully):
 ##        var selected: Node3D            # whatever the crosshair/gameplay logic picks
 ##        func selection_info() -> Dictionary
 ##        func apply_look(dx: float, dy: float) -> void
@@ -57,6 +67,7 @@ var _event_log: Array = []  # ring buffer, newest last (served by GET /logs)
 var _log_seq := 0
 var _boot_ms := 0
 var _base := ""  # scene-root path (the bridge node's parent)
+var _autoloaded := false  # parented to the root Window -> lazy scene resolution
 var _persist_saves := 0
 var _persist_last_error := ""
 
@@ -65,8 +76,15 @@ var _clients: Array = []  # each: {"sock": StreamPeerTCP, "buf": String}
 
 func _ready() -> void:
 	_boot_ms = Time.get_ticks_msec()
-	_base = String(get_parent().get_path()) if get_parent() != null else "/root"
-	player = get_node_or_null(player_path)
+	var p := get_parent()
+	if p != null and p is Window:
+		# autoload placement: the main scene loads AFTER this _ready, so the
+		# scene root and sibling-relative lookups resolve lazily (_process)
+		_autoloaded = true
+	else:
+		_base = String(p.get_path()) if p != null else "/root"
+		player = get_node_or_null(player_path)
+	add_to_group("godot_agent_api")  # discovery for PointPrompt & friends
 	var err := _server.listen(port, "127.0.0.1")
 	if err != OK:
 		push_error("AgentAPI: listen failed on port %d (err %d)" % [port, err])
@@ -85,6 +103,13 @@ func log_event(kind: String, detail = {}) -> void:
 		_event_log.pop_front()
 
 func _process(_delta: float) -> void:
+	if _autoloaded:
+		var cs := get_tree().current_scene
+		if cs != null:
+			if _base.is_empty():
+				_base = String(cs.get_path())
+			if player == null or not is_instance_valid(player):
+				player = _resolve_rel(player_path)
 	while _server.is_connection_available():
 		var sock = _server.take_connection()
 		if sock != null:
@@ -184,17 +209,49 @@ func _handle(method: String, path: String, query: String, body: String) -> Dicti
 func _json(d: Dictionary) -> Dictionary:
 	return {"status": 200, "type": "application/json", "body": JSON.stringify(d)}
 
+## Scene root: the bridge's parent (in-scene placement) or the current scene
+## (autoload placement — the main scene loads after the bridge's _ready).
+func _scene_root() -> Node:
+	if not _autoloaded:
+		return get_parent()
+	return get_tree().current_scene
+
+## Resolve a bridge-relative NodePath. For autoloaded bridges, "../X" is
+## reinterpreted as X under the scene root, so existing configs keep working.
+func _resolve_rel(np: NodePath) -> Node:
+	var p := String(np)
+	if p.is_empty():
+		return null
+	if _autoloaded:
+		var cs := get_tree().current_scene
+		if cs == null:
+			return null
+		return cs.get_node_or_null(NodePath(p.trim_prefix("../")))
+	return get_node_or_null(np)
+
+## The node the bridge treats as the "player": the configured player when
+## healthy, else a PointPrompt found via the "point_prompt" group (this is
+## what makes zero-wiring autoload setups work).
+func _provider():
+	var p = player
+	if p == null or not is_instance_valid(p) or not p.has_method("selection_info"):
+		var pp = get_tree().get_first_node_in_group("point_prompt")
+		if pp != null and pp.has_method("selection_info"):
+			return pp
+	return p
+
 func _apply_input(inp: Dictionary) -> Dictionary:
 	var keys = inp.get("keys")
 	if typeof(keys) == TYPE_DICTIONARY and keys != remote_keys:
 		remote_keys = keys
 		log_event("keys", keys)
+	var prov = _provider()
 	var dx := float(inp.get("look_dx", 0.0))
 	var dy := float(inp.get("look_dy", 0.0))
-	if (dx != 0.0 or dy != 0.0) and player != null and player.has_method("apply_look"):
-		player.apply_look(dx, dy)
-	if inp.get("toggle_dev", false) and player != null and player.has_method("toggle_dev"):
-		player.toggle_dev()
+	if (dx != 0.0 or dy != 0.0) and prov != null and prov.has_method("apply_look"):
+		prov.apply_look(dx, dy)
+	if inp.get("toggle_dev", false) and prov != null and prov.has_method("toggle_dev"):
+		prov.toggle_dev()
 	return {"ok": true}
 
 func _execute(cmd: Dictionary) -> Dictionary:
@@ -257,11 +314,14 @@ func _set_owners(node: Node, owner_node: Node) -> void:
 		_set_owners(c, owner_node)
 
 func _container() -> Node:
-	var c := get_node_or_null(NodePath("../" + spawn_container))
-	if c == null and auto_create_container and get_parent() != null:
+	var root := _scene_root()
+	if root == null:
+		return null
+	var c := root.get_node_or_null(NodePath(spawn_container))
+	if c == null and auto_create_container:
 		c = Node3D.new()
 		c.name = spawn_container
-		get_parent().add_child(c)
+		root.add_child(c)
 	return c
 
 func _cmd_add(cmd: Dictionary) -> Dictionary:
@@ -392,13 +452,14 @@ func _state() -> Dictionary:
 		"fps": Engine.get_frames_per_second(),
 		"uptime_s": int((Time.get_ticks_msec() - _boot_ms) / 1000),
 		"objects": _object_list()}
-	if player != null and is_instance_valid(player) and player.has_method("selection_info"):
+	var prov = _provider()
+	if prov != null and is_instance_valid(prov) and prov.has_method("selection_info"):
 		s.player = {
-			"path": _rel(player),
-			"position": _vec(player.global_position),
-			"yaw_deg": rad_to_deg(player.rotation.y),
+			"path": _rel(prov),
+			"position": _vec(prov.global_position),
+			"yaw_deg": rad_to_deg(prov.rotation.y),
 		}
-		var sel = player.selected
+		var sel = prov.selected
 		if sel != null and is_instance_valid(sel):
 			s.selection = _describe(sel)
 	return s
@@ -431,8 +492,11 @@ func _describe(n: Node) -> Dictionary:
 
 func _object_list() -> Array:
 	var out: Array = []
+	var root := _scene_root()
+	if root == null:
+		return out
 	for cname in state_object_roots:
-		var c := get_node_or_null(NodePath("../" + String(cname)))
+		var c := root.get_node_or_null(NodePath(String(cname)))
 		if c == null:
 			continue
 		for child in c.get_children():
