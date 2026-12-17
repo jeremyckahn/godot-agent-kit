@@ -151,6 +151,7 @@ class Supervisor:
         with self.lock:
             running = self.proc is not None and self.proc.poll() is None
             return {"ok": True, "running": running,
+                    "name": self.cfg.get("name", ""),
                     "pid": self.proc.pid if running else None,
                     "uptime_s": int(time.time() - self.started_at) if running else 0}
 

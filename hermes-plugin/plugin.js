@@ -152,6 +152,14 @@ function Panel() {
       try { return JSON.parse(t) } catch (e) { return { ok: false, error: 'HTTP ' + r.status + ' (non-JSON body)' } }
     }))
 
+  // Identity tag for agent-mediated fallback prompts: the receiving Hermes
+  // session sees WHICH pane/project a request came from (panes are
+  // app-global — without this, "panel: start the game" is ambiguous and
+  // can act on the wrong project's supervisor).
+  const PANE_TAG = (typeof PANE_TITLE !== 'undefined' ? PANE_TITLE : ID) +
+    ' | sup ' + SUP.replace(/^http:\/\/127\.0\.0\.1:/, ':') +
+    ' | api ' + API.replace(/^http:\/\/127\.0\.0\.1:/, ':')
+
   const send = (prompt) => {
     const ok = host.composer.submit(null, prompt)
     setNote(ok ? '→ Hermes: ' + prompt : 'composer unavailable — is a chat tab focused?')
@@ -192,7 +200,7 @@ function Panel() {
     const v = ask.trim()
     if (!v) return
     setAsk('')
-    send('panel: ' + v)
+    send('panel: [' + PANE_TAG + '] ' + v)
   }
 
   const sel = st && st.selection && st.selection.path
@@ -269,32 +277,32 @@ function Panel() {
       jsxs('div', {
         className: 'card',
         children: [
-          jsx('div', { className: 'sect', children: 'Game process · supervisor (direct)' }),
+          jsx('div', { className: 'sect', children: 'Game process · supervisor (direct)' + (sup && sup.name ? ' · ' + sup.name : '') }),
           jsxs('div', {
             className: 'row',
             children: [
               jsx('button', {
                 onClick: () => supCall('/start', 'POST')
                   .then(d => setNote(d.ok ? '▶ started (pid ' + d.pid + ')' : '✗ ' + (d.error || 'start failed')))
-                  .catch(() => { if (send('panel: start the game')) setNote('supervisor unreachable — asked Hermes to start the game') }),
+                  .catch(() => { if (send('panel: [' + PANE_TAG + '] start the game')) setNote('supervisor unreachable — asked Hermes to start the game') }),
                 children: '▶ Start'
               }),
               jsx('button', {
                 onClick: () => supCall('/stop', 'POST')
                   .then(d => setNote(d.ok ? '■ stopped' : '✗ ' + (d.error || 'stop failed')))
-                  .catch(() => { if (send('panel: stop the game')) setNote('supervisor unreachable — asked Hermes to stop the game') }),
+                  .catch(() => { if (send('panel: [' + PANE_TAG + '] stop the game')) setNote('supervisor unreachable — asked Hermes to stop the game') }),
                 children: '■ Stop'
               }),
               jsx('button', {
                 onClick: () => supCall('/restart', 'POST')
                   .then(d => setNote(d.ok ? '⟳ restarted (pid ' + ((d.start || {}).pid) + ')' : '✗ restart failed'))
-                  .catch(() => { if (send('panel: restart the game')) setNote('supervisor unreachable — asked Hermes to restart the game') }),
+                  .catch(() => { if (send('panel: [' + PANE_TAG + '] restart the game')) setNote('supervisor unreachable — asked Hermes to restart the game') }),
                 children: '⟳ Restart'
               }),
               jsx('button', {
                 onClick: () => supCall('/logs?n=40')
                   .then(d => { setProcLogs(d.lines || []); setNote('📜 ' + (d.lines || []).length + ' log lines') })
-                  .catch(() => { if (send("panel: show the game's process logs")) setNote('supervisor unreachable — asked Hermes for the process logs') }),
+                  .catch(() => { if (send("panel: [" + PANE_TAG + "] show the game's process logs")) setNote('supervisor unreachable — asked Hermes for the process logs') }),
                 children: '📜 Logs'
               })
             ]
