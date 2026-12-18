@@ -52,6 +52,8 @@ const CSS = `
 .gbp .dot.dev{background:#ffd75e;box-shadow:0 0 6px #ffd75e88}
 .gbp button{font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;border:1px solid var(--ui-border,rgba(128,128,128,.28));background:var(--ui-bg-tertiary,rgba(128,128,128,.08));color:var(--ui-text-primary,#ddd);cursor:pointer}
 .gbp button:hover{border-color:var(--ui-accent,#4a9eff)}
+.gbp button:disabled{opacity:.4;cursor:not-allowed}
+.gbp button:disabled:hover{border-color:var(--ui-border,rgba(128,128,128,.28))}
 .gbp button:active{transform:translateY(1px)}
 .gbp button.held{border-color:var(--ui-accent,#4a9eff);background:rgba(74,158,255,.18)}
 .gbp .pad{display:flex;gap:5px;flex-wrap:wrap}
