@@ -94,6 +94,12 @@ def port_busy(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def find_xwayland_auth() -> str:
+    """mutter's XWayland cookie path, or "" if none found."""
+    cands = sorted(glob.glob("/run/user/%d/.mutter-Xwaylandauth.*" % os.getuid()))
+    return cands[0] if cands else ""
+
+
 class Supervisor:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -108,6 +114,15 @@ class Supervisor:
             env.pop(k, None)
         for k, v in (self.cfg.get("env_set") or {}).items():
             env[k] = v
+        # X11 auth: a DISPLAY with no XAUTHORITY means "Authorization
+        # required" for the child (Godot then silently falls back onto the
+        # live Wayland session). Daemons launched from a desktop session
+        # inherit XAUTHORITY; agent-launched ones (sandboxed kernels) don't —
+        # discover mutter's XWayland cookie so DISPLAY=:0 keeps working.
+        if env.get("DISPLAY") and not env.get("XAUTHORITY"):
+            auth = find_xwayland_auth()
+            if auth:
+                env["XAUTHORITY"] = auth
         return env
 
     def start(self) -> dict:

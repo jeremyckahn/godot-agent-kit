@@ -297,21 +297,23 @@ function Panel() {
 
       // --- borrowed session: offer to set the kit up for THIS session's
       // project — the prompt carries the workspace path, so the agent knows
-      // exactly which project to wire (no guessing, no wrong-project risk). ---
+      // exactly which project to wire (no guessing, no wrong-project risk).
+      // The pane can't know whether the workspace already HAS the kit (no
+      // filesystem access), so the wording offers setup without claiming its
+      // absence, and the prompt checks first. ---
       borrowed ? jsxs('div', {
         className: 'card',
         children: [
-          jsx('div', { className: 'sect', children: '⚠ No kit for this session\'s project' }),
+          jsx('div', { className: 'sect', children: '⚠ Kit setup for this session\'s project' }),
           jsx('div', {
             className: 'muted',
             style: { marginBottom: '6px' },
-            children: 'This session is in ' + sessCwd + ', not the project this pane targets. Set the kit up here — or open the pane that targets ' + PROJECT_PATH + '.'
+            children: 'This session is in ' + sessCwd + ', not the project this pane targets. If the kit isn\'t wired here yet, set it up — or open the pane that targets ' + PROJECT_PATH + '.'
           }),
           jsx('button', {
             onClick: () => {
               const ok = send('panel: godot-agent-kit setup — this session\'s workspace is ' + sessCwd +
-                ' (a different project than the pane targets, ' + PROJECT_PATH + '). Set the kit up for ' + sessCwd +
-                ': copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
+                ' (a different project than the pane targets, ' + PROJECT_PATH + '). FIRST check whether the kit is already wired there (addons/godot_agent_kit/ + an [autoload] section in project.godot): if it is, verify the supervisor/pane/bridge are healthy and report — don\'t redo it. Otherwise set it up: copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
                 'wire it via [autoload] in project.godot (AgentAPI + PointPrompt lines — exact paths in the kit script headers), ' +
                 'create + start the project supervisor, install a pane for it (kit hermes-plugin/plugin.js template, with ID/API/SUP/SUP_AUTH/PANE_TITLE/PROJECT_PATH set), ' +
                 'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
@@ -360,6 +362,7 @@ function Panel() {
             children: [
               jsx('button', {
                 disabled: borrowed,
+                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
                 onClick: () => supCall('/start', 'POST')
                   .then(d => setNote(d.ok ? '▶ started (pid ' + d.pid + ')' : '✗ ' + (d.error || 'start failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] start the game')) setNote('supervisor unreachable — asked Hermes to start the game') }),
@@ -367,6 +370,7 @@ function Panel() {
               }),
               jsx('button', {
                 disabled: borrowed,
+                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
                 onClick: () => supCall('/stop', 'POST')
                   .then(d => setNote(d.ok ? '■ stopped' : '✗ ' + (d.error || 'stop failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] stop the game')) setNote('supervisor unreachable — asked Hermes to stop the game') }),
@@ -374,6 +378,7 @@ function Panel() {
               }),
               jsx('button', {
                 disabled: borrowed,
+                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
                 onClick: () => supCall('/restart', 'POST')
                   .then(d => setNote(d.ok ? '⟳ restarted (pid ' + ((d.start || {}).pid) + ')' : '✗ restart failed'))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] restart the game')) setNote('supervisor unreachable — asked Hermes to restart the game') }),
@@ -381,6 +386,7 @@ function Panel() {
               }),
               jsx('button', {
                 disabled: borrowed,
+                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
                 onClick: () => supCall('/logs?n=40')
                   .then(d => { setProcLogs(d.lines || []); setNote('📜 ' + (d.lines || []).length + ' log lines') })
                   .catch(() => { if (send("panel: [" + PANE_TAG + "] show the game's process logs")) setNote('supervisor unreachable — asked Hermes for the process logs') }),
@@ -401,6 +407,7 @@ function Panel() {
             children: [
               jsx('button', {
                 disabled: borrowed,
+                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
                 onClick: () => {
                   if (offline) send('panel: [' + PANE_TAG + '] toggle dev mode')
                   else apiPost('/input', { toggle_dev: true })
