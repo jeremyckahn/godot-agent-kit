@@ -103,6 +103,39 @@ def write_marker(cfg: dict) -> str:
     return path
 
 
+CENTRAL_REGISTRY = os.path.expanduser("~/.hermes/godot-agent-kit-registry.json")
+
+
+def register_central(cfg: dict) -> None:
+    """Also add this project to the CENTRAL registry file the registry daemon
+    serves on GET /projects — panes enumerate registered projects that way
+    (the session-workspace cwd signal panes receive is the primary view's and
+    can lag tile switches, so the pane offers a manual picker from this list).
+    Best-effort: a missing/unwritable central file never blocks the daemon."""
+    entry = {
+        "name": cfg["name"],
+        "project_path": cfg["project_root"],
+        "bridge_port": cfg.get("health_port"),
+        "supervisor_port": int(cfg.get("port", 18766)),
+        "token_file": os.path.abspath(cfg["token_file"]),
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    entries = {}
+    try:
+        with open(CENTRAL_REGISTRY) as f:
+            entries = json.load(f)
+            if not isinstance(entries, dict):
+                entries = {}
+    except (OSError, ValueError):
+        entries = {}
+    entries[cfg["project_root"]] = entry
+    tmp = CENTRAL_REGISTRY + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(entries, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, CENTRAL_REGISTRY)
+
+
 def get_token(token_file: str) -> str:
     if os.path.exists(token_file):
         try:
@@ -286,6 +319,10 @@ def main():
         print("supervisor[%s] registered project marker: %s" % (cfg["name"], path), flush=True)
     except OSError as e:
         print("supervisor[%s] WARNING: marker write failed: %s" % (cfg["name"], e), flush=True)
+    try:
+        register_central(cfg)
+    except OSError as e:
+        print("supervisor[%s] WARNING: central registry write failed: %s" % (cfg["name"], e), flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), Handler)
     print("supervisor[%s] listening on http://127.0.0.1:%s (token: %s)"
           % (cfg["name"], cfg["port"], cfg["token_file"]), flush=True)

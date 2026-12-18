@@ -190,18 +190,28 @@ python3 registry/registry.py &   # fixed port 18780, once per boot
 ```
 
 No per-project constants, no token pasting. The pane reads the focused
-session's workspace (`host.state.cwd`) and asks the registry
-(`GET /lookup?cwd=…`) for that project's binding — the marker its supervisor
-wrote at startup, plus the supervisor token (the registry resolves the marker's
-`token_file` and is origin-gated: non-loopback http(s) origins get 403, so a
-drive-by page can't mint tokens). Found → the pane binds: live stats, process
-control, and movement all target *that* project, and the header shows its
-name. Missing marker → a setup card offers a one-prompt setup for the session's
-workspace. Registry down → an error card with the start command + retry. A
-failed lookup never drops an existing binding (live data flows direct from
-bridge/supervisor once bound). "Never drive the wrong project" is structural:
-the pane only ever talks to the session's own project — switch sessions and it
-rebinds within seconds.
+session's workspace (`host.state.cwd` — note: the SDK exposes the PRIMARY
+view's remembered workspace, which can lag tile switches) and asks the
+registry (`GET /lookup?cwd=…`) for that project's binding — the marker its
+supervisor wrote at startup, plus the supervisor token (the registry resolves
+the marker's `token_file` and is origin-gated: non-loopback http(s) origins
+get 403, so a drive-by page can't mint tokens). Found → the pane binds: live
+stats, process control, and movement all target *that* project, and the
+header shows its name.
+
+No match (the common case in multi-tile windows, where the cwd signal points
+at the primary view) → a **manual picker** over `GET /projects` (every
+registered project on the machine, supervisors add themselves to a central
+registry file at daemon start): one click binds, and the choice is remembered
+per session (localStorage, keyed by the focused session's stored id). A bound
+pane also offers "Bind to a different project…". When the SDK later exposes a
+true focused-session cwd (e.g. `host.state.focusedCwd`), the pane prefers it
+automatically — no pane change needed. Missing marker AND nothing registered →
+a setup card offers a one-prompt setup for the session's workspace. Registry
+down → an error card with the start command + retry. A failed refresh never
+drops an existing binding. "Never drive the wrong project" holds: the pane
+only ever talks to a project this machine registered, bound by you or by an
+exact workspace match.
 
 If the pane doesn't appear: Settings → Plugins → enable, or ⌘K → *Reload desktop
 plugins*.

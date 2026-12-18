@@ -29,6 +29,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MARKER = ".godot-agent-kit.json"
+CENTRAL = os.path.expanduser("~/.hermes/godot-agent-kit-registry.json")
 DEFAULT_PORT = 18780
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
@@ -69,6 +70,38 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/health":
             return self._send({"ok": "registry", "pid": os.getpid()})
+        if u.path == "/projects":
+            # All registered kit projects (supervisors write the central file
+            # at daemon start). Token included, so origin-gated like /lookup —
+            # panes offer a manual binding picker from this list.
+            if not _origin_allowed(self.headers.get("Origin", "")):
+                return self._send({"ok": False, "error": "origin not allowed"}, 403, cors=False)
+            try:
+                with open(CENTRAL) as f:
+                    entries = json.load(f)
+                if not isinstance(entries, dict):
+                    entries = {}
+            except (OSError, ValueError):
+                entries = {}
+            projects = []
+            for root in sorted(entries):
+                e = entries[root] or {}
+                token = None
+                tf = e.get("token_file")
+                if tf and os.path.isfile(tf):
+                    try:
+                        with open(tf) as f:
+                            token = f.read().strip() or None
+                    except OSError:
+                        token = None
+                projects.append({
+                    "name": e.get("name") or os.path.basename(root.rstrip("/")),
+                    "project_path": e.get("project_path") or root,
+                    "bridge_port": e.get("bridge_port"),
+                    "supervisor_port": e.get("supervisor_port"),
+                    "supervisor_token": token,
+                })
+            return self._send({"projects": projects})
         if u.path != "/lookup":
             return self._send({"ok": False, "error": "no such endpoint: " + u.path}, 404)
         if not _origin_allowed(self.headers.get("Origin", "")):

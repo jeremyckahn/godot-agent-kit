@@ -85,6 +85,8 @@ function fmtUp(s) {
 function Panel() {
   const [bind, setBind] = useState(null)
   const [bindState, setBindState] = useState('loading')  // loading | bound | unbound | down
+  const [projects, setProjects] = useState([])
+  const [picking, setPicking] = useState(false)
   const [retryTick, setRetryTick] = useState(0)
   const [st, setSt] = useState(null)
   const [offline, setOffline] = useState(true)
@@ -95,43 +97,78 @@ function Panel() {
   const [ask, setAsk] = useState('')
   const [held, setHeld] = useState({})
   const busy = useValue(host.state.busy)
-  // Workspace cwd of the focused session ('' = detached/unknown) — what the
-  // pane binds to. Changes when the user switches between session tiles.
-  const sessCwd = useValue(host.state.cwd || NO_ATOM) || ''
+  // Workspace cwd of the focused session. host.state.cwd is the PRIMARY
+  // view's remembered workspace and can lag tile switches (the app's own
+  // status bar reads richer per-session state that the SDK doesn't expose);
+  // prefer a focusedCwd atom if a future app build provides one.
+  const sessCwd = useValue(host.state.focusedCwd || host.state.cwd || NO_ATOM) || ''
+  // Durable id of the focused session — localStorage key for manual bindings
+  // (runtime ids don't survive reloads; fall back to the cwd signal).
+  const storedSessionId = useValue(host.state.focusedStoredSessionId || NO_ATOM) || ''
+  const sessionKey = storedSessionId || sessCwd
   const bindRef = useRef(null)
   bindRef.current = bind
   const logRef = useRef(null)
 
-  // --- binding lookup: re-runs on session change (+ retry button); the
-  // interval also picks up marker rewrites / registry restarts. A failed
-  // lookup never drops an EXISTING binding (only the lookup needs the
-  // registry; live data flows direct from bridge/supervisor afterwards).
+  const applyBinding = (b) => {
+    setBind(b); bindRef.current = b; setBindState('bound'); setPicking(false)
+  }
+
+  // --- binding refresh: re-runs on session change (+ retry button); the
+  // interval also picks up marker/registration changes. Priority:
+  //   1. manual binding persisted for THIS session (localStorage),
+  //   2. registry lookup of the session's workspace cwd,
+  //   3. manual picker over /projects (the cwd signal is unreliable in
+  //      multi-tile windows — that's what the picker is for).
+  // A failed refresh never drops an EXISTING binding.
   useEffect(() => {
     let alive = true
-    if (!sessCwd) {
-      setBind(null); bindRef.current = null; setBindState('unbound')
-      return () => { alive = false }
-    }
-    const lookup = async () => {
+    const lsKey = 'godot-agent-kit:bind:' + (sessionKey || '')
+    const refresh = async () => {
+      let list = null
       try {
-        const r = await fetch(REGISTRY + '/lookup?cwd=' + encodeURIComponent(sessCwd), { cache: 'no-store' })
-        if (!alive) return
-        if (!r.ok) {
-          if (!bindRef.current) { setBind(null); bindRef.current = null; setBindState('down') }
-          return
-        }
-        const d = await r.json()
-        if (!alive) return
-        if (d && d.found) { setBind(d); bindRef.current = d; setBindState('bound') }
-        else if (!bindRef.current) { setBind(null); bindRef.current = null; setBindState('unbound') }
+        const pr = await fetch(REGISTRY + '/projects', { cache: 'no-store' })
+        if (!pr.ok) throw new Error('HTTP ' + pr.status)
+        const pd = await pr.json()
+        list = pd.projects || []
       } catch (e) {
         if (alive && !bindRef.current) { setBind(null); bindRef.current = null; setBindState('down') }
+        return
+      }
+      if (!alive) return
+      setProjects(list)
+
+      let savedPath = null
+      try { savedPath = localStorage.getItem(lsKey) } catch (e) { /* private mode */ }
+      if (savedPath) {
+        const match = list.find(p => p.project_path === savedPath)
+        if (match) { applyBinding(match); return }
+      }
+
+      if (sessCwd) {
+        try {
+          const r = await fetch(REGISTRY + '/lookup?cwd=' + encodeURIComponent(sessCwd), { cache: 'no-store' })
+          if (r.ok) {
+            const d = await r.json()
+            if (alive && d && d.found) { applyBinding(d); return }
+          }
+        } catch (e) { /* fall through to picker */ }
+      }
+
+      if (alive && !bindRef.current) {
+        setBind(null); bindRef.current = null; setBindState('unbound'); setPicking(false)
       }
     }
-    lookup()
-    const t = setInterval(lookup, 10000)
+    refresh()
+    const t = setInterval(refresh, 10000)
     return () => { alive = false; clearInterval(t) }
-  }, [sessCwd, retryTick])
+  }, [sessCwd, sessionKey, retryTick])
+
+  const bindManual = (p) => {
+    try { localStorage.setItem('godot-agent-kit:bind:' + (sessionKey || ''), p.project_path) } catch (e) { /* private mode */ }
+    applyBinding(p)
+    setNote('bound to ' + p.name + ' for this session')
+  }
 
   const bound = bindState === 'bound' && bind != null
   const API = bound && bind.bridge_port ? 'http://127.0.0.1:' + bind.bridge_port : null
@@ -335,6 +372,14 @@ function Panel() {
             className: 'muted',
             style: { marginTop: '4px', wordBreak: 'break-all' },
             children: bind.project_path
+          }) : null,
+          bound ? jsx('div', {
+            className: 'row',
+            style: { marginTop: '6px' },
+            children: jsx('button', {
+              onClick: () => setPicking(true),
+              children: picking ? 'Choosing project…' : 'Bind to a different project…'
+            })
           }) : null
         ]
       }),
@@ -353,28 +398,48 @@ function Panel() {
         ]
       }) : null,
 
-      // --- unbound: the workspace has no marker — offer setup ---
-      bindState === 'unbound' ? jsxs('div', {
+      // --- unbound / picking: manual binding picker over the registered
+      // projects (host.state.cwd is the primary view's workspace and lags
+      // tile switches, so the picker is the reliable path in multi-tile
+      // windows), or the setup prompt when nothing is registered yet ---
+      (bindState === 'unbound' || picking) ? jsxs('div', {
         className: 'card',
         children: [
-          jsx('div', { className: 'sect', children: '⚠ No kit for this session\'s project' }),
+          jsx('div', { className: 'sect', children: bound && picking ? 'Bind to a different project' : '⚠ No kit for this session\'s project' }),
           jsx('div', {
             className: 'muted',
             style: { marginBottom: '6px' },
-            children: 'This session is in ' + (sessCwd || '(no workspace)') + '. There\'s no .godot-agent-kit.json binding there — set the kit up and this pane will bind to it automatically.'
+            children: bound
+              ? 'Pick which registered project this session should control (remembered for this session):'
+              : projects.length
+                ? 'This session is in ' + (sessCwd || '(no workspace)') + ' — no kit binding matches there. Pick a project to bind manually (remembered for this session):'
+                : 'This session is in ' + (sessCwd || '(no workspace)') + '. No kit projects are registered on this machine yet — set one up and it will appear here.'
           }),
-          jsx('button', {
+          projects.length ? jsxs('div', {
+            className: 'row',
+            children: projects.map(p => jsx('button', {
+              key: p.project_path,
+              onClick: () => bindManual(p),
+              title: p.project_path,
+              children: p.name
+            }))
+          }) : null,
+          !projects.length && !bound ? jsx('button', {
             onClick: () => {
               const ok = send('panel: godot-agent-kit setup — this session\'s workspace is ' + (sessCwd || '(unknown — ask the user)') +
                 ' and has no kit binding yet (.godot-agent-kit.json missing). Set the kit up there: copy the addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
                 'wire it via [autoload] in project.godot (exact paths in the kit script headers), ' +
-                'give it a supervisor config (supervisor/supervisor.py — it writes the .godot-agent-kit.json marker automatically at startup) and start the supervisor, ' +
+                'give it a supervisor config (supervisor/supervisor.py — it writes the .godot-agent-kit.json marker and registers with the kit registry automatically at startup) and start the supervisor, ' +
                 'make sure the kit registry daemon is running (registry/registry.py on :18780), ' +
                 'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
               if (ok) setNote('asked Hermes to set up this session\'s project — watch the chat')
             },
             children: '⚙ Set up kit for this session'
-          })
+          }) : null,
+          bound && picking ? jsx('div', {
+            style: { marginTop: '6px' },
+            children: jsx('button', { onClick: () => setPicking(false), children: 'Cancel' })
+          }) : null
         ]
       }) : null,
 
