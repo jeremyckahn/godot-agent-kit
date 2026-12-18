@@ -33,6 +33,12 @@ const SUP = 'http://127.0.0.1:18766'  // supervisor (config "port")
 const SUP_AUTH = 'PASTE_TOKEN_HERE'  // contents of the supervisor's .supervisor-token
 const PANE_TITLE = 'Agent Control'
 const SHOW_PAD = true  // false for games without a WASD player
+const PROJECT_PATH = ''  // absolute path of the Godot project this pane
+                         // controls (set at setup). Session check: when the
+                         // focused chat's workspace is a DIFFERENT project,
+                         // direct controls disable themselves — panes are
+                         // app-global, and a pane opened in the wrong session
+                         // must never silently drive the wrong game. '' = off.
 
 const CSS = `
 .gbp{display:flex;flex-direction:column;gap:8px;padding:10px;font-size:12px;line-height:1.45;color:var(--ui-text-primary,#ddd);height:100%;overflow-y:auto}
@@ -60,6 +66,10 @@ const CSS = `
 .gbp h1{font-size:13px;margin:0;font-weight:700}
 `
 
+// Fallback store for SDK builds without host.state.cwd (degrades to
+// "no session signal" instead of crashing the pane).
+const NO_ATOM = { get: () => '', subscribe: (fn) => { fn(''); return () => {} } }
+
 function fmtUp(s) {
   s = Math.floor(s || 0)
   return s >= 60 ? Math.floor(s / 60) + 'm' + (s % 60) + 's' : s + 's'
@@ -75,11 +85,16 @@ function Panel() {
   const [ask, setAsk] = useState('')
   const [held, setHeld] = useState({})
   const busy = useValue(host.state.busy)
+  // Workspace cwd of the focused session ('' = detached/unknown) — how a
+  // pane knows WHICH Hermes project it is being viewed in.
+  const sessCwd = useValue(host.state.cwd || NO_ATOM) || ''
+  const borrowedRef = useRef(false)
   const logRef = useRef(null)
 
   useEffect(() => {
     let alive = true
     const poll = async () => {
+      if (borrowedRef.current) { setSt(null); setOffline(true); return }
       try {
         const r = await fetch(API + '/state', { cache: 'no-store' })
         const s = await r.json()
@@ -89,6 +104,7 @@ function Panel() {
       }
     }
     const pollLogs = async () => {
+      if (borrowedRef.current) { setLogs([]); return }
       try {
         const r = await fetch(API + '/logs?n=40', { cache: 'no-store' })
         const d = await r.json()
@@ -96,6 +112,7 @@ function Panel() {
       } catch (e) { /* offline */ }
     }
     const pollSup = async () => {
+      if (borrowedRef.current) { setSup(null); return }
       try {
         const r = await fetch(SUP + '/status', { headers: { 'X-Supervisor-Token': SUP_AUTH }, cache: 'no-store' })
         const d = await r.json()
@@ -119,6 +136,18 @@ function Panel() {
   }, [logs])
 
   const supUp = sup != null
+
+  // Session awareness: borrowed = this session's workspace is a different
+  // project than the one this pane controls. Empty signals (no PROJECT_PATH,
+  // detached session) mean "no check" — behave normally.
+  const borrowed = (() => {
+    if (!PROJECT_PATH || !sessCwd) return false
+    const norm = (p) => p.replace(/\/+$/, '')
+    const a = norm(sessCwd), b = norm(PROJECT_PATH)
+    return a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/')
+  })()
+  borrowedRef.current = borrowed
+
   useEffect(() => {
     if (!supUp) return
     let alive = true
@@ -178,6 +207,7 @@ function Panel() {
   })
 
   const keyBtn = (label, k) => jsx('button', {
+    disabled: borrowed,
     className: held[k] ? 'held' : '',
     onPointerDown: (e) => {
       e.preventDefault()
@@ -191,6 +221,7 @@ function Panel() {
   })
 
   const lookBtn = (label, dx, dy, title) => jsx('button', {
+    disabled: borrowed,
     title,
     onClick: () => apiPost('/input', { look_dx: dx, look_dy: dy }),
     children: label
@@ -200,7 +231,8 @@ function Panel() {
     const v = ask.trim()
     if (!v) return
     setAsk('')
-    send('panel: [' + PANE_TAG + '] ' + v)
+    const tag = borrowed ? PANE_TAG + ' | session workspace: ' + sessCwd : PANE_TAG
+    send('panel: [' + tag + '] ' + v)
   }
 
   const sel = st && st.selection && st.selection.path
@@ -208,6 +240,22 @@ function Panel() {
   return jsxs('div', {
     className: 'gbp',
     children: [
+      // --- borrowed-session banner ---
+      borrowed ? jsxs('div', {
+        className: 'card',
+        style: { borderColor: 'rgba(255,180,60,.5)' },
+        children: [
+          jsx('div', { className: 'sect', children: '⚠ Different project session' }),
+          jsxs('div', {
+            children: [
+              'This pane controls ', jsx('b', { children: PROJECT_PATH }), '. This session is in ',
+              jsx('b', { children: sessCwd }),
+              '. Direct controls are disabled; the box below is tagged for this session\'s project.'
+            ]
+          })
+        ]
+      }) : null,
+
       // --- status ---
       jsxs('div', {
         className: 'card',
@@ -220,9 +268,11 @@ function Panel() {
               jsx('span', {
                 className: 'muted',
                 style: { marginLeft: 'auto' },
-                children: !offline
-                  ? (st && st.dev_mode ? 'live · dev mode' : 'live')
-                  : (sup ? (sup.running ? 'starting…' : 'stopped') : 'offline — no supervisor')
+                children: borrowed
+                  ? 'other project — direct controls off'
+                  : !offline
+                    ? (st && st.dev_mode ? 'live · dev mode' : 'live')
+                    : (sup ? (sup.running ? 'starting…' : 'stopped') : 'offline — no supervisor')
               })
             ]
           }),
@@ -245,10 +295,37 @@ function Panel() {
         ]
       }),
 
+      // --- borrowed session: offer to set the kit up for THIS session's
+      // project — the prompt carries the workspace path, so the agent knows
+      // exactly which project to wire (no guessing, no wrong-project risk). ---
+      borrowed ? jsxs('div', {
+        className: 'card',
+        children: [
+          jsx('div', { className: 'sect', children: '⚠ No kit for this session\'s project' }),
+          jsx('div', {
+            className: 'muted',
+            style: { marginBottom: '6px' },
+            children: 'This session is in ' + sessCwd + ', not the project this pane targets. Set the kit up here — or open the pane that targets ' + PROJECT_PATH + '.'
+          }),
+          jsx('button', {
+            onClick: () => {
+              const ok = send('panel: godot-agent-kit setup — this session\'s workspace is ' + sessCwd +
+                ' (a different project than the pane targets, ' + PROJECT_PATH + '). Set the kit up for ' + sessCwd +
+                ': copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
+                'wire it via [autoload] in project.godot (AgentAPI + PointPrompt lines — exact paths in the kit script headers), ' +
+                'create + start the project supervisor, install a pane for it (kit hermes-plugin/plugin.js template, with ID/API/SUP/SUP_AUTH/PANE_TITLE/PROJECT_PATH set), ' +
+                'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
+              if (ok) setNote('asked Hermes to set up this session\'s project — watch the chat')
+            },
+            children: '⚙ Set up kit for this session'
+          })
+        ]
+      }) : null,
+
       // --- setup (bridge unreachable AND no supervisor: the project itself
       // isn't wired up. If the supervisor is up, the game is just stopped —
       // the process card below handles that, no setup needed.) ---
-      (offline && !supUp) ? jsxs('div', {
+      (!borrowed && offline && !supUp) ? jsxs('div', {
         className: 'card',
         children: [
           jsx('div', { className: 'sect', children: '⚠ No bridge at ' + API }),
@@ -282,24 +359,28 @@ function Panel() {
             className: 'row',
             children: [
               jsx('button', {
+                disabled: borrowed,
                 onClick: () => supCall('/start', 'POST')
                   .then(d => setNote(d.ok ? '▶ started (pid ' + d.pid + ')' : '✗ ' + (d.error || 'start failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] start the game')) setNote('supervisor unreachable — asked Hermes to start the game') }),
                 children: '▶ Start'
               }),
               jsx('button', {
+                disabled: borrowed,
                 onClick: () => supCall('/stop', 'POST')
                   .then(d => setNote(d.ok ? '■ stopped' : '✗ ' + (d.error || 'stop failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] stop the game')) setNote('supervisor unreachable — asked Hermes to stop the game') }),
                 children: '■ Stop'
               }),
               jsx('button', {
+                disabled: borrowed,
                 onClick: () => supCall('/restart', 'POST')
                   .then(d => setNote(d.ok ? '⟳ restarted (pid ' + ((d.start || {}).pid) + ')' : '✗ restart failed'))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] restart the game')) setNote('supervisor unreachable — asked Hermes to restart the game') }),
                 children: '⟳ Restart'
               }),
               jsx('button', {
+                disabled: borrowed,
                 onClick: () => supCall('/logs?n=40')
                   .then(d => { setProcLogs(d.lines || []); setNote('📜 ' + (d.lines || []).length + ' log lines') })
                   .catch(() => { if (send("panel: [" + PANE_TAG + "] show the game's process logs")) setNote('supervisor unreachable — asked Hermes for the process logs') }),
@@ -319,8 +400,9 @@ function Panel() {
             className: 'row',
             children: [
               jsx('button', {
+                disabled: borrowed,
                 onClick: () => {
-                  if (offline) send('panel: toggle dev mode')
+                  if (offline) send('panel: [' + PANE_TAG + '] toggle dev mode')
                   else apiPost('/input', { toggle_dev: true })
                 },
                 children: '⚙ Toggle dev mode'

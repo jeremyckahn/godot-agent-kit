@@ -37,7 +37,9 @@ do all of this in one go:
    `token_file`), start it as a persistent background daemon.
 4. Pane: ensure `~/.hermes/desktop-plugins/<id>/plugin.js` exists with
    matching `ID` / `API` / `SUP` / `SUP_AUTH` (from the supervisor token
-   file) / `PANE_TITLE`; the desktop app hot-reloads on save.
+   file) / `PANE_TITLE` / `PROJECT_PATH` (the project's absolute path —
+   enables session-awareness so the pane disables itself in other
+   projects' sessions); the desktop app hot-reloads on save.
 5. Start the game (supervisor `/start`), verify `GET :<port>/state`
    responds with the project's objects, and report.
 
@@ -176,8 +178,17 @@ cp hermes-plugin/plugin.js ~/.hermes/desktop-plugins/godot-agent/plugin.js
 
 Then edit `plugin.js`: change `const ID` (must match the folder name), paste
 your supervisor token into `SUP_AUTH` (contents of `supervisor/.supervisor-token`),
-adjust `API`/`SUP` ports and `PANE_TITLE` if you changed them, and set
-`SHOW_PAD = false` if your game has no WASD player. The app hot-reloads on save.
+adjust `API`/`SUP` ports and `PANE_TITLE` if you changed them, set
+`PROJECT_PATH` to this project's absolute path, and set `SHOW_PAD = false` if
+your game has no WASD player. The app hot-reloads on save.
+
+**Session awareness (multi-project):** panes are app-global — every session
+sees every pane. With `PROJECT_PATH` set, a pane checks the focused session's
+workspace (`host.state.cwd`): if the session is in a *different* project, the
+pane disables its direct controls and shows a banner — it can never silently
+drive the wrong game. In that borrowed state it offers a one-click setup for
+the session's own project (the prompt carries the workspace path, so the agent
+never has to guess), and ask-box messages are tagged with it.
 If the pane doesn't appear: Settings → Plugins → enable, or ⌘K → *Reload desktop
 plugins*.
 
