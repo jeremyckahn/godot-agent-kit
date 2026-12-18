@@ -34,13 +34,19 @@ do all of this in one go:
 3. Supervisor: copy `supervisor/` in, write `supervisor.json` (`command` =
    godot binary + `--path <proj>`, `port`, `health_port` = bridge port,
    `log_file`, `env_set DISPLAY` / `env_unset WAYLAND_DISPLAY,XDG_SESSION_TYPE`,
-   `token_file`), start it as a persistent background daemon.
-4. Pane: ensure `~/.hermes/desktop-plugins/<id>/plugin.js` exists with
-   matching `ID` / `API` / `SUP` / `SUP_AUTH` (from the supervisor token
-   file) / `PANE_TITLE` / `PROJECT_PATH` (the project's absolute path —
-   enables session-awareness so the pane disables itself in other
-   projects' sessions); the desktop app hot-reloads on save.
-5. Start the game (supervisor `/start`), verify `GET :<port>/state`
+   `token_file`), start it as a persistent background daemon. At startup the
+   supervisor writes `.godot-agent-kit.json` to the project root (the
+   auto-binding marker — name, ports, token-file reference; gitignore it).
+   Add `.godot-agent-kit.json` to the project's `.gitignore`.
+4. Pane: ONE dynamic pane serves all projects — ensure
+   `~/.hermes/desktop-plugins/godot-agent-kit/plugin.js` exists (copy
+   `hermes-plugin/plugin.js`; `ID` must match the folder name). It has no
+   per-project constants: it looks up the focused session's workspace in the
+   kit registry and binds to that project's marker automatically.
+5. Registry: ensure the kit registry daemon is running —
+   `python3 registry/registry.py` (fixed port 18780, once per boot). Without
+   it the pane can't look anything up ("Kit registry offline" card).
+6. Start the game (supervisor `/start`), verify `GET :<bridge-port>/state`
    responds with the project's objects, and report.
 
 ## 1. The bridge (required)
@@ -165,30 +171,38 @@ curl -s -X POST -H "X-Supervisor-Token: $TOK" http://127.0.0.1:18766/start
 ```
 
 The supervisor owns the game process: start/stop/restart, status, and a tail of
-the game's stdout — independent of any agent session.
+the game's stdout — independent of any agent session. At startup it also writes
+the project's **auto-binding marker** (`.godot-agent-kit.json` in the project
+root: name, `bridge_port`, `supervisor_port`, `token_file` — no secret in the
+marker itself) which the kit registry serves to panes. Give each project its
+own bridge port via the supervisor's `env_set GODOT_AGENT_API_PORT` (the bridge
+reads it at boot — autoload entries can't carry property overrides) so projects
+can run side by side.
 
 ## 3. Control surface (optional)
 
-**Hermes desktop pane:**
+**Hermes desktop pane (auto-binding — one pane for all projects):**
 
 ```sh
-mkdir -p ~/.hermes/desktop-plugins/godot-agent
-cp hermes-plugin/plugin.js ~/.hermes/desktop-plugins/godot-agent/plugin.js
+mkdir -p ~/.hermes/desktop-plugins/godot-agent-kit
+cp hermes-plugin/plugin.js ~/.hermes/desktop-plugins/godot-agent-kit/plugin.js
+python3 registry/registry.py &   # fixed port 18780, once per boot
 ```
 
-Then edit `plugin.js`: change `const ID` (must match the folder name), paste
-your supervisor token into `SUP_AUTH` (contents of `supervisor/.supervisor-token`),
-adjust `API`/`SUP` ports and `PANE_TITLE` if you changed them, set
-`PROJECT_PATH` to this project's absolute path, and set `SHOW_PAD = false` if
-your game has no WASD player. The app hot-reloads on save.
+No per-project constants, no token pasting. The pane reads the focused
+session's workspace (`host.state.cwd`) and asks the registry
+(`GET /lookup?cwd=…`) for that project's binding — the marker its supervisor
+wrote at startup, plus the supervisor token (the registry resolves the marker's
+`token_file` and is origin-gated: non-loopback http(s) origins get 403, so a
+drive-by page can't mint tokens). Found → the pane binds: live stats, process
+control, and movement all target *that* project, and the header shows its
+name. Missing marker → a setup card offers a one-prompt setup for the session's
+workspace. Registry down → an error card with the start command + retry. A
+failed lookup never drops an existing binding (live data flows direct from
+bridge/supervisor once bound). "Never drive the wrong project" is structural:
+the pane only ever talks to the session's own project — switch sessions and it
+rebinds within seconds.
 
-**Session awareness (multi-project):** panes are app-global — every session
-sees every pane. With `PROJECT_PATH` set, a pane checks the focused session's
-workspace (`host.state.cwd`): if the session is in a *different* project, the
-pane disables its direct controls and shows a banner — it can never silently
-drive the wrong game. In that borrowed state it offers a one-click setup for
-the session's own project (the prompt carries the workspace path, so the agent
-never has to guess), and ask-box messages are tagged with it.
 If the pane doesn't appear: Settings → Plugins → enable, or ⌘K → *Reload desktop
 plugins*.
 

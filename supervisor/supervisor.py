@@ -66,7 +66,41 @@ def load_config(path: str) -> dict:
     cfg["log_file"] = os.path.expanduser(cfg["log_file"])
     tf = cfg.setdefault("token_file", None)
     cfg["token_file"] = tf if tf else os.path.join(os.path.dirname(os.path.abspath(path)), ".supervisor-token")
+    cfg["_config_path"] = os.path.abspath(path)
+    # project root for the auto-binding marker (.godot-agent-kit.json):
+    # default is the config's grandparent dir (supervisor/… and tools/… layouts)
+    cfg.setdefault("project_root", os.path.dirname(os.path.dirname(cfg["_config_path"])))
     return cfg
+
+
+def write_marker(cfg: dict) -> str:
+    """Self-register the project for auto-binding panes: write
+    .godot-agent-kit.json to the project root. The kit registry daemon
+    (registry/registry.py) serves it to panes on /lookup?cwd=<session>.
+    No secret in the marker — only a token_file reference the registry
+    resolves (and only if it lives inside the project dir)."""
+    root = cfg["project_root"]
+    tf = cfg["token_file"]
+    try:  # store relative to the project root when possible
+        rel = os.path.relpath(tf, root)
+        token_file = rel if not rel.startswith("..") else tf
+    except ValueError:
+        token_file = tf
+    marker = {
+        "name": cfg["name"],
+        "project_path": root,
+        "bridge_port": cfg.get("health_port"),
+        "supervisor_port": int(cfg.get("port", 18766)),
+        "token_file": token_file,
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    path = os.path.join(root, ".godot-agent-kit.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(marker, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    return path
 
 
 def get_token(token_file: str) -> str:
@@ -247,6 +281,11 @@ def main():
     cfg_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CONFIG
     cfg = load_config(cfg_path)
     SUP = Supervisor(cfg)
+    try:
+        path = write_marker(cfg)
+        print("supervisor[%s] registered project marker: %s" % (cfg["name"], path), flush=True)
+    except OSError as e:
+        print("supervisor[%s] WARNING: marker write failed: %s" % (cfg["name"], e), flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), Handler)
     print("supervisor[%s] listening on http://127.0.0.1:%s (token: %s)"
           % (cfg["name"], cfg["port"], cfg["token_file"]), flush=True)

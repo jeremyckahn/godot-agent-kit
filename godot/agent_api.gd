@@ -76,6 +76,14 @@ var _clients: Array = []  # each: {"sock": StreamPeerTCP, "buf": String}
 
 func _ready() -> void:
 	_boot_ms = Time.get_ticks_msec()
+	# GODOT_AGENT_API_PORT overrides the exported port: supervisors use it to
+	# assign per-project ports without property overrides — autoload entries
+	# can't carry them, so this is the only lever in autoload placement.
+	var env_port := OS.get_environment("GODOT_AGENT_API_PORT")
+	if env_port.is_valid_int():
+		var pv := env_port.to_int()
+		if pv > 0 and pv < 65536:
+			port = pv
 	var p := get_parent()
 	if p != null and p is Window:
 		# autoload placement: the main scene loads AFTER this _ready, so the

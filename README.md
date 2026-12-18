@@ -60,7 +60,15 @@ flowchart LR
   in its JSON config. Survives agent-session restarts.
 - **`hermes-plugin/plugin.js`** — a Hermes desktop-app pane with live stats,
   process buttons, movement pad, event + process logs, and a "tell the agent"
-  box. **`web/panel.html`** is the same idea for any browser (chat-bridge
+  box. **Auto-binding:** one pane serves all projects — it looks up the
+  focused session's workspace in the registry and binds to that project's
+  marker (no per-project constants, no token pasting).
+- **`registry/registry.py`** — tiny fixed-port (:18780) localhost service
+  mapping session workspaces to project bindings: each project's supervisor
+  writes `.godot-agent-kit.json` at startup; the registry serves
+  `GET /lookup?cwd=…` (marker + supervisor token, origin-gated so drive-by
+  pages can't mint tokens). Run it once per boot.
+- **`web/panel.html`** is the same idea for any browser (chat-bridge
   buttons; no Hermes required for the readouts).
 
 Full protocol spec + extension points: [docs/architecture.md](docs/architecture.md).
@@ -110,7 +118,8 @@ godot/            agent_api.gd (the bridge), point_prompt/ (point-and-prompt
                   experience), auto_shot.gd (visual-test scaffolding),
                   + minimal example project wiring it all
 supervisor/       supervisor.py (config-driven process daemon) + example config
-hermes-plugin/    plugin.js — Hermes desktop pane (install per docs/new-project.md)
+registry/         registry.py (session-workspace -> project-binding lookup)
+hermes-plugin/    plugin.js — Hermes desktop pane (auto-binding; one for all projects)
 web/              panel.html — browser control surface (chat-bridge variant)
 docs/             architecture.md (protocol spec), new-project.md (integration)
 ```

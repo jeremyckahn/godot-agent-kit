@@ -1,16 +1,30 @@
 /**
- * godot-agent-kit — control pane for a live-controlled Godot game.
+ * godot-agent-kit — auto-binding control pane for a live-controlled Godot game.
  *
- * Install: copy to ~/.hermes/desktop-plugins/<id>/plugin.js (the folder name
- * must match the ID constant below), paste your supervisor token into SUP_AUTH,
- * tune API/SUP ports + PANE_TITLE. Full steps: kit docs/new-project.md.
+ * Install: copy to ~/.hermes/desktop-plugins/godot-agent-kit/plugin.js (the
+ * folder name must match the ID constant below). There are NO per-project
+ * constants anymore: the pane binds itself to whatever project the focused
+ * session's workspace is.
  *
- * Channels:
- *  - DIRECT game API (http://127.0.0.1:18765): live state/logs polling, movement
- *    pad, dev toggle (game sends CORS *).
- *  - DIRECT supervisor (http://127.0.0.1:18766, tools/supervisor.py): process
- *    start/stop/restart + stdout logs. SUP_AUTH must match the project's
- *    .supervisor-token (regenerate = sync both files).
+ * Binding flow (auto-bind):
+ *  1. Each project's supervisor writes `.godot-agent-kit.json` to the project
+ *     root at daemon start (name, bridge_port, supervisor_port, token_file —
+ *     no secret in the marker, just a file reference).
+ *  2. The kit registry daemon (registry/registry.py, fixed port 18780) serves
+ *     markers: GET /lookup?cwd=<session workspace> resolves marker + token
+ *     file (origin-gated: non-loopback http(s) origins get 403).
+ *  3. This pane looks up host.state.cwd on load and whenever the session
+ *     changes: found → bound (live stats + controls target THAT project);
+ *     missing → setup card; registry unreachable → error card + retry. An
+ *     existing binding survives registry blips (only the lookup needs it).
+ *     "Never drive the wrong project" is now structural: the pane only ever
+ *     talks to the session's own project.
+ *
+ * Channels (once bound):
+ *  - DIRECT game API (bridge_port): live state/logs polling, movement pad,
+ *    dev toggle (game sends CORS *).
+ *  - DIRECT supervisor (supervisor_port): start/stop/restart + stdout logs;
+ *    token fetched from the registry at runtime, never stored in this file.
  *  - AGENT fallback: host.composer.submit(null, "panel: …") sends a prompt to
  *    chat when the supervisor is unreachable; the free-form "tell the agent"
  *    box always goes through the agent.
@@ -27,18 +41,9 @@ import { host, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const ID = 'godot-agent'  // must match the plugin folder name
-const API = 'http://127.0.0.1:18765'  // game bridge (agent_api.gd @export port)
-const SUP = 'http://127.0.0.1:18766'  // supervisor (config "port")
-const SUP_AUTH = 'PASTE_TOKEN_HERE'  // contents of the supervisor's .supervisor-token
-const PANE_TITLE = 'Agent Control'
+const ID = 'godot-agent-kit'  // must match the plugin folder name
+const REGISTRY = 'http://127.0.0.1:18780'  // kit registry daemon (registry/registry.py)
 const SHOW_PAD = true  // false for games without a WASD player
-const PROJECT_PATH = ''  // absolute path of the Godot project this pane
-                         // controls (set at setup). Session check: when the
-                         // focused chat's workspace is a DIFFERENT project,
-                         // direct controls disable themselves — panes are
-                         // app-global, and a pane opened in the wrong session
-                         // must never silently drive the wrong game. '' = off.
 
 const CSS = `
 .gbp{display:flex;flex-direction:column;gap:8px;padding:10px;font-size:12px;line-height:1.45;color:var(--ui-text-primary,#ddd);height:100%;overflow-y:auto}
@@ -78,6 +83,9 @@ function fmtUp(s) {
 }
 
 function Panel() {
+  const [bind, setBind] = useState(null)
+  const [bindState, setBindState] = useState('loading')  // loading | bound | unbound | down
+  const [retryTick, setRetryTick] = useState(0)
   const [st, setSt] = useState(null)
   const [offline, setOffline] = useState(true)
   const [sup, setSup] = useState(null)
@@ -87,18 +95,63 @@ function Panel() {
   const [ask, setAsk] = useState('')
   const [held, setHeld] = useState({})
   const busy = useValue(host.state.busy)
-  // Workspace cwd of the focused session ('' = detached/unknown) — how a
-  // pane knows WHICH Hermes project it is being viewed in.
+  // Workspace cwd of the focused session ('' = detached/unknown) — what the
+  // pane binds to. Changes when the user switches between session tiles.
   const sessCwd = useValue(host.state.cwd || NO_ATOM) || ''
-  const borrowedRef = useRef(false)
+  const bindRef = useRef(null)
+  bindRef.current = bind
   const logRef = useRef(null)
 
+  // --- binding lookup: re-runs on session change (+ retry button); the
+  // interval also picks up marker rewrites / registry restarts. A failed
+  // lookup never drops an EXISTING binding (only the lookup needs the
+  // registry; live data flows direct from bridge/supervisor afterwards).
   useEffect(() => {
     let alive = true
-    const poll = async () => {
-      if (borrowedRef.current) { setSt(null); setOffline(true); return }
+    if (!sessCwd) {
+      setBind(null); bindRef.current = null; setBindState('unbound')
+      return () => { alive = false }
+    }
+    const lookup = async () => {
       try {
-        const r = await fetch(API + '/state', { cache: 'no-store' })
+        const r = await fetch(REGISTRY + '/lookup?cwd=' + encodeURIComponent(sessCwd), { cache: 'no-store' })
+        if (!alive) return
+        if (!r.ok) {
+          if (!bindRef.current) { setBind(null); bindRef.current = null; setBindState('down') }
+          return
+        }
+        const d = await r.json()
+        if (!alive) return
+        if (d && d.found) { setBind(d); bindRef.current = d; setBindState('bound') }
+        else if (!bindRef.current) { setBind(null); bindRef.current = null; setBindState('unbound') }
+      } catch (e) {
+        if (alive && !bindRef.current) { setBind(null); bindRef.current = null; setBindState('down') }
+      }
+    }
+    lookup()
+    const t = setInterval(lookup, 10000)
+    return () => { alive = false; clearInterval(t) }
+  }, [sessCwd, retryTick])
+
+  const bound = bindState === 'bound' && bind != null
+  const API = bound && bind.bridge_port ? 'http://127.0.0.1:' + bind.bridge_port : null
+  const SUP = bound && bind.supervisor_port ? 'http://127.0.0.1:' + bind.supervisor_port : null
+  const projKey = bound ? bind.project_path + ':' + bind.bridge_port + ':' + bind.supervisor_port : ''
+
+  // --- live polling (only while bound; restarts when the binding changes)
+  useEffect(() => {
+    if (!bound) {
+      setSt(null); setOffline(true); setSup(null); setLogs([]); setProcLogs([])
+      return () => {}
+    }
+    let alive = true
+    const api = API
+    const supUrl = SUP
+    const token = bind.supervisor_token || ''
+    const poll = async () => {
+      if (!api) { setOffline(true); setSt(null); return }
+      try {
+        const r = await fetch(api + '/state', { cache: 'no-store' })
         const s = await r.json()
         if (alive) { setSt(s); setOffline(false) }
       } catch (e) {
@@ -106,17 +159,17 @@ function Panel() {
       }
     }
     const pollLogs = async () => {
-      if (borrowedRef.current) { setLogs([]); return }
+      if (!api) { setLogs([]); return }
       try {
-        const r = await fetch(API + '/logs?n=40', { cache: 'no-store' })
+        const r = await fetch(api + '/logs?n=40', { cache: 'no-store' })
         const d = await r.json()
         if (alive) setLogs(d.events || [])
       } catch (e) { /* offline */ }
     }
     const pollSup = async () => {
-      if (borrowedRef.current) { setSup(null); return }
+      if (!supUrl) { setSup(null); return }
       try {
-        const r = await fetch(SUP + '/status', { headers: { 'X-Supervisor-Token': SUP_AUTH }, cache: 'no-store' })
+        const r = await fetch(supUrl + '/status', { headers: { 'X-Supervisor-Token': token }, cache: 'no-store' })
         const d = await r.json()
         if (alive) setSup(d && d.ok ? d : null)
       } catch (e) {
@@ -130,7 +183,25 @@ function Panel() {
     const t2 = setInterval(pollLogs, 2500)
     const t3 = setInterval(pollSup, 3000)
     return () => { alive = false; clearInterval(t1); clearInterval(t2); clearInterval(t3) }
-  }, [])
+  }, [projKey])
+
+  // --- process logs (godot stdout, via supervisor)
+  useEffect(() => {
+    if (!bound || !SUP || !bind.supervisor_token) return () => {}
+    let alive = true
+    const supUrl = SUP
+    const token = bind.supervisor_token
+    const pull = async () => {
+      try {
+        const r = await fetch(supUrl + '/logs?n=30', { headers: { 'X-Supervisor-Token': token }, cache: 'no-store' })
+        const d = await r.json()
+        if (alive && d.ok) setProcLogs(d.lines || [])
+      } catch (e) { /* ignore */ }
+    }
+    pull()
+    const t = setInterval(pull, 4000)
+    return () => { alive = false; clearInterval(t) }
+  }, [projKey])
 
   useEffect(() => {
     const el = logRef.current
@@ -139,57 +210,34 @@ function Panel() {
 
   const supUp = sup != null
 
-  // Session awareness: borrowed = this session's workspace is a different
-  // project than the one this pane controls. Empty signals (no PROJECT_PATH,
-  // detached session) mean "no check" — behave normally.
-  const borrowed = (() => {
-    if (!PROJECT_PATH || !sessCwd) return false
-    const norm = (p) => p.replace(/\/+$/, '')
-    const a = norm(sessCwd), b = norm(PROJECT_PATH)
-    return a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/')
-  })()
-  borrowedRef.current = borrowed
-
-  useEffect(() => {
-    if (!supUp) return
-    let alive = true
-    const pull = async () => {
-      try {
-        const r = await fetch(SUP + '/logs?n=30', { headers: { 'X-Supervisor-Token': SUP_AUTH }, cache: 'no-store' })
-        const d = await r.json()
-        if (alive && d.ok) setProcLogs(d.lines || [])
-      } catch (e) { /* ignore */ }
-    }
-    pull()
-    const t = setInterval(pull, 4000)
-    return () => { alive = false; clearInterval(t) }
-  }, [supUp])
-
-  const apiPost = (path, obj) =>
+  const apiPost = (path, obj) => {
+    if (!API) return
     fetch(API + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(obj)
     }).catch(() => {})
+  }
 
-  const supCall = (path, method) =>
-    fetch(SUP + path, {
+  const supCall = (path, method) => {
+    if (!SUP) return Promise.resolve({ ok: false, error: 'no supervisor binding' })
+    return fetch(SUP + path, {
       method: method || 'GET',
-      headers: { 'X-Supervisor-Token': SUP_AUTH }
+      headers: { 'X-Supervisor-Token': bind.supervisor_token || '' }
     }).then(r => r.text().then(t => {
       if (!r.ok) {
-        return { ok: false, error: 'HTTP ' + r.status + (r.status === 401 ? ' — SUP_AUTH token mismatch?' : '') }
+        return { ok: false, error: 'HTTP ' + r.status + (r.status === 401 ? ' — token missing or stale?' : '') }
       }
       try { return JSON.parse(t) } catch (e) { return { ok: false, error: 'HTTP ' + r.status + ' (non-JSON body)' } }
     }))
+  }
 
   // Identity tag for agent-mediated fallback prompts: the receiving Hermes
-  // session sees WHICH pane/project a request came from (panes are
-  // app-global — without this, "panel: start the game" is ambiguous and
-  // can act on the wrong project's supervisor).
-  const PANE_TAG = (typeof PANE_TITLE !== 'undefined' ? PANE_TITLE : ID) +
-    ' | sup ' + SUP.replace(/^http:\/\/127\.0\.0\.1:/, ':') +
-    ' | api ' + API.replace(/^http:\/\/127\.0\.0\.1:/, ':')
+  // session sees WHICH project/pane a request came from.
+  const PANE_TAG = (bound ? bind.name : 'Godot Agent Kit') +
+    ' | sup ' + (bound && bind.supervisor_port ? ':' + bind.supervisor_port : '—') +
+    ' | api ' + (bound && bind.bridge_port ? ':' + bind.bridge_port : '—') +
+    (bound ? '' : ' | session workspace: ' + (sessCwd || '(none)'))
 
   const send = (prompt) => {
     const ok = host.composer.submit(null, prompt)
@@ -209,7 +257,8 @@ function Panel() {
   })
 
   const keyBtn = (label, k) => jsx('button', {
-    disabled: borrowed,
+    disabled: !bound,
+    title: bound ? '' : 'Not bound — this session\'s workspace has no kit binding',
     className: held[k] ? 'held' : '',
     onPointerDown: (e) => {
       e.preventDefault()
@@ -223,8 +272,8 @@ function Panel() {
   })
 
   const lookBtn = (label, dx, dy, title) => jsx('button', {
-    disabled: borrowed,
-    title,
+    disabled: !bound,
+    title: bound ? title : 'Not bound — this session\'s workspace has no kit binding',
     onClick: () => apiPost('/input', { look_dx: dx, look_dy: dy }),
     children: label
   })
@@ -233,31 +282,23 @@ function Panel() {
     const v = ask.trim()
     if (!v) return
     setAsk('')
-    const tag = borrowed ? PANE_TAG + ' | session workspace: ' + sessCwd : PANE_TAG
-    send('panel: [' + tag + '] ' + v)
+    send('panel: [' + PANE_TAG + '] ' + v)
   }
 
   const sel = st && st.selection && st.selection.path
+  const title = bound ? bind.name : 'Godot Agent Kit'
+  const statusText = bound
+    ? (!offline
+        ? (st && st.dev_mode ? 'live · dev mode' : 'live')
+        : (sup ? (sup.running ? 'starting…' : 'stopped') : 'bridge offline'))
+    : bindState === 'loading' ? 'looking up session…'
+    : bindState === 'down' ? 'kit registry offline'
+    : 'no kit for this session\'s project'
+  const disabledHint = 'Not bound — this session\'s workspace has no kit binding'
 
   return jsxs('div', {
     className: 'gbp',
     children: [
-      // --- borrowed-session banner ---
-      borrowed ? jsxs('div', {
-        className: 'card',
-        style: { borderColor: 'rgba(255,180,60,.5)' },
-        children: [
-          jsx('div', { className: 'sect', children: '⚠ Different project session' }),
-          jsxs('div', {
-            children: [
-              'This pane controls ', jsx('b', { children: PROJECT_PATH }), '. This session is in ',
-              jsx('b', { children: sessCwd }),
-              '. Direct controls are disabled; the box below is tagged for this session\'s project.'
-            ]
-          })
-        ]
-      }) : null,
-
       // --- status ---
       jsxs('div', {
         className: 'card',
@@ -265,20 +306,16 @@ function Panel() {
           jsxs('div', {
             className: 'hdr',
             children: [
-              jsx('span', { className: 'dot ' + (offline ? '' : (st && st.dev_mode ? 'dev' : 'on')) }),
-              jsx('h1', { children: PANE_TITLE }),
+              jsx('span', { className: 'dot ' + (bound && !offline ? (st && st.dev_mode ? 'dev' : 'on') : '') }),
+              jsx('h1', { children: title }),
               jsx('span', {
                 className: 'muted',
                 style: { marginLeft: 'auto' },
-                children: borrowed
-                  ? 'other project — direct controls off'
-                  : !offline
-                    ? (st && st.dev_mode ? 'live · dev mode' : 'live')
-                    : (sup ? (sup.running ? 'starting…' : 'stopped') : 'offline — no supervisor')
+                children: statusText
               })
             ]
           }),
-          jsxs('div', {
+          bound ? jsxs('div', {
             className: 'stats',
             style: { marginTop: '6px' },
             children: [
@@ -288,68 +325,55 @@ function Panel() {
               (st && st.dev_mode) ? jsx('span', { style: { color: '#ffd75e', fontWeight: 600 }, children: '⚙ DEV' }) : null,
               busy ? jsx('span', { className: 'muted', children: '· Hermes working…' }) : null
             ]
-          }),
-          jsx('div', {
+          }) : null,
+          bound ? jsx('div', {
             className: 'muted',
             style: { marginTop: '4px' },
             children: sel ? '▸ ' + sel + ((st.selection && st.selection.color) ? '  ' + st.selection.color : '') : '▸ pointing at: —'
-          })
+          }) : null,
+          bound && bind.project_path ? jsx('div', {
+            className: 'muted',
+            style: { marginTop: '4px', wordBreak: 'break-all' },
+            children: bind.project_path
+          }) : null
         ]
       }),
 
-      // --- borrowed session: offer to set the kit up for THIS session's
-      // project — the prompt carries the workspace path, so the agent knows
-      // exactly which project to wire (no guessing, no wrong-project risk).
-      // The pane can't know whether the workspace already HAS the kit (no
-      // filesystem access), so the wording offers setup without claiming its
-      // absence, and the prompt checks first. ---
-      borrowed ? jsxs('div', {
+      // --- registry down: nothing can be looked up until it's back ---
+      (bindState === 'down' && !bound) ? jsxs('div', {
         className: 'card',
         children: [
-          jsx('div', { className: 'sect', children: '⚠ Kit setup for this session\'s project' }),
+          jsx('div', { className: 'sect', children: '⚠ Kit registry offline' }),
           jsx('div', {
             className: 'muted',
             style: { marginBottom: '6px' },
-            children: 'This session is in ' + sessCwd + ', not the project this pane targets. If the kit isn\'t wired here yet, set it up — or open the pane that targets ' + PROJECT_PATH + '.'
+            children: 'No registry answering at ' + REGISTRY + '. Start it once per boot:  python3 <kit>/registry/registry.py   — the pane binds automatically once it\'s up.'
+          }),
+          jsx('button', { onClick: () => setRetryTick(t => t + 1), children: 'Retry' })
+        ]
+      }) : null,
+
+      // --- unbound: the workspace has no marker — offer setup ---
+      bindState === 'unbound' ? jsxs('div', {
+        className: 'card',
+        children: [
+          jsx('div', { className: 'sect', children: '⚠ No kit for this session\'s project' }),
+          jsx('div', {
+            className: 'muted',
+            style: { marginBottom: '6px' },
+            children: 'This session is in ' + (sessCwd || '(no workspace)') + '. There\'s no .godot-agent-kit.json binding there — set the kit up and this pane will bind to it automatically.'
           }),
           jsx('button', {
             onClick: () => {
-              const ok = send('panel: godot-agent-kit setup — this session\'s workspace is ' + sessCwd +
-                ' (a different project than the pane targets, ' + PROJECT_PATH + '). FIRST check whether the kit is already wired there (addons/godot_agent_kit/ + an [autoload] section in project.godot): if it is, verify the supervisor/pane/bridge are healthy and report — don\'t redo it. Otherwise set it up: copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
-                'wire it via [autoload] in project.godot (AgentAPI + PointPrompt lines — exact paths in the kit script headers), ' +
-                'create + start the project supervisor, install a pane for it (kit hermes-plugin/plugin.js template, with ID/API/SUP/SUP_AUTH/PANE_TITLE/PROJECT_PATH set), ' +
+              const ok = send('panel: godot-agent-kit setup — this session\'s workspace is ' + (sessCwd || '(unknown — ask the user)') +
+                ' and has no kit binding yet (.godot-agent-kit.json missing). Set the kit up there: copy the addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
+                'wire it via [autoload] in project.godot (exact paths in the kit script headers), ' +
+                'give it a supervisor config (supervisor/supervisor.py — it writes the .godot-agent-kit.json marker automatically at startup) and start the supervisor, ' +
+                'make sure the kit registry daemon is running (registry/registry.py on :18780), ' +
                 'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
               if (ok) setNote('asked Hermes to set up this session\'s project — watch the chat')
             },
             children: '⚙ Set up kit for this session'
-          })
-        ]
-      }) : null,
-
-      // --- setup (bridge unreachable AND no supervisor: the project itself
-      // isn't wired up. If the supervisor is up, the game is just stopped —
-      // the process card below handles that, no setup needed.) ---
-      (!borrowed && offline && !supUp) ? jsxs('div', {
-        className: 'card',
-        children: [
-          jsx('div', { className: 'sect', children: '⚠ No bridge at ' + API }),
-          jsxs('div', {
-            className: 'row',
-            children: [
-              jsx('button', {
-                onClick: () => {
-                  const ok = send('panel: godot-agent-kit setup — the bridge is not responding at ' + API +
-                    '. Set up the kit for the Godot project in this workspace (ask the user for the project path if you cannot find one): ' +
-                    'copy the kit addon in (godot/agent_api.gd + godot/point_prompt/ -> addons/godot_agent_kit/), ' +
-                    'wire it via [autoload] in project.godot (AgentAPI + PointPrompt lines — exact paths in the kit script headers), ' +
-                    'create + start the project supervisor, align this pane\'s constants (ID/API/SUP/SUP_AUTH/PANE_TITLE), ' +
-                    'start the game, and verify /state responds. Follow docs/new-project.md in the kit.')
-                  if (ok) setNote('asked Hermes to set the project up — watch the chat')
-                },
-                children: '⚙ Set up with Hermes'
-              }),
-              jsx('span', { className: 'muted', children: supUp ? '' : '· supervisor offline too' })
-            ]
           })
         ]
       }) : null,
@@ -363,35 +387,35 @@ function Panel() {
             className: 'row',
             children: [
               jsx('button', {
-                disabled: borrowed,
-                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
+                disabled: !bound || !SUP,
+                title: bound ? (SUP ? '' : 'no supervisor port in the binding') : disabledHint,
                 onClick: () => supCall('/start', 'POST')
                   .then(d => setNote(d.ok ? '▶ started (pid ' + d.pid + ')' : '✗ ' + (d.error || 'start failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] start the game')) setNote('supervisor unreachable — asked Hermes to start the game') }),
                 children: '▶ Start'
               }),
               jsx('button', {
-                disabled: borrowed,
-                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
+                disabled: !bound || !SUP,
+                title: bound ? '' : disabledHint,
                 onClick: () => supCall('/stop', 'POST')
                   .then(d => setNote(d.ok ? '■ stopped' : '✗ ' + (d.error || 'stop failed')))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] stop the game')) setNote('supervisor unreachable — asked Hermes to stop the game') }),
                 children: '■ Stop'
               }),
               jsx('button', {
-                disabled: borrowed,
-                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
+                disabled: !bound || !SUP,
+                title: bound ? '' : disabledHint,
                 onClick: () => supCall('/restart', 'POST')
                   .then(d => setNote(d.ok ? '⟳ restarted (pid ' + ((d.start || {}).pid) + ')' : '✗ restart failed'))
                   .catch(() => { if (send('panel: [' + PANE_TAG + '] restart the game')) setNote('supervisor unreachable — asked Hermes to restart the game') }),
                 children: '⟳ Restart'
               }),
               jsx('button', {
-                disabled: borrowed,
-                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
+                disabled: !bound || !SUP,
+                title: bound ? '' : disabledHint,
                 onClick: () => supCall('/logs?n=40')
                   .then(d => { setProcLogs(d.lines || []); setNote('📜 ' + (d.lines || []).length + ' log lines') })
-                  .catch(() => { if (send("panel: [" + PANE_TAG + "] show the game's process logs")) setNote('supervisor unreachable — asked Hermes for the process logs') }),
+                  .catch(() => { if (send('panel: [' + PANE_TAG + '] show the game\'s process logs')) setNote('supervisor unreachable — asked Hermes for the process logs') }),
                 children: '📜 Logs'
               })
             ]
@@ -408,10 +432,10 @@ function Panel() {
             className: 'row',
             children: [
               jsx('button', {
-                disabled: borrowed,
-                title: borrowed ? 'Direct controls are off — this session is in a different project than this pane targets' : '',
+                disabled: !bound,
+                title: bound ? '' : disabledHint,
                 onClick: () => {
-                  if (offline) send('panel: [' + PANE_TAG + '] toggle dev mode')
+                  if (offline || !API) send('panel: [' + PANE_TAG + '] toggle dev mode')
                   else apiPost('/input', { toggle_dev: true })
                 },
                 children: '⚙ Toggle dev mode'
@@ -472,7 +496,7 @@ function Panel() {
             style: { maxHeight: '110px' },
             children: procLogs.length
               ? procLogs.map((l, i) => jsx('div', { key: i, className: 'ln', children: l }))
-              : jsx('span', { className: 'muted', children: supUp ? '(empty)' : 'supervisor offline — 📜 Logs falls back to chat' })
+              : jsx('span', { className: 'muted', children: bound ? (supUp ? '(empty)' : 'supervisor offline — 📜 Logs falls back to chat') : '(not bound)' })
           })
         ]
       }),
@@ -503,8 +527,8 @@ function Panel() {
 
 export default {
   id: ID,
-  name: PANE_TITLE,
-  description: 'Control pane for a live-controlled Godot game (godot-agent-kit): stats, process control, movement, dev mode, logs.',
+  name: 'Godot Agent Kit',
+  description: 'Auto-binding control pane for live-controlled Godot games (godot-agent-kit): follows the session\'s project — stats, process control, movement, dev mode, logs.',
   defaultEnabled: true,
   register(ctx) {
     const style = document.createElement('style')
@@ -512,9 +536,9 @@ export default {
     document.head.append(style)
     ctx.onDispose(() => style.remove())
     ctx.register({
-      id: 'agent-control-pane',
+      id: 'kit-pane',
       area: 'panes',
-      title: PANE_TITLE,
+      title: 'Godot Agent Kit',
       order: 100,
       data: {
         placement: 'right',
